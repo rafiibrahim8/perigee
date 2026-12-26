@@ -2,17 +2,30 @@
 # Builds both images for this computer and runs every test of them, most of them
 # at once. Without other wg-easy images, they switch from and to its last release.
 #
-#   tools/check-images [<wg-easy image>...]
+#   tools/check-images [--existing] [<wg-easy image>...]
+#
+# With --existing, it tests the images that already have the names which
+# tools/image would give them, instead of building any.
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+build=true
+if [[ "${1:-}" == --existing ]]; then
+  build=false
+  shift
+fi
 if (($# == 0)); then
   set -- wg-easy-released:15.5.0
   docker build --quiet --tag "$1" - <tests/comparison/released.Dockerfile >/dev/null || exit 1
 fi
 originals=("$@")
 
-kernel="$(tools/image kernel 2>/dev/null)" && userspace="$(tools/image userspace 2>/dev/null)" ||
-  { echo "An image could not be built. Run tools/image to see why." >&2; exit 1; }
+if "$build"; then
+  kernel="$(tools/image kernel 2>/dev/null)" && userspace="$(tools/image userspace 2>/dev/null)" ||
+    { echo "An image could not be built. Run tools/image to see why." >&2; exit 1; }
+else
+  kernel="perigee:$(tools/version)" userspace="perigee-user:$(tools/version)"
+  docker image inspect "$kernel" "$userspace" >/dev/null || exit 1
+fi
 
 logs="$(mktemp --directory)"
 trap 'rm -r "$logs"' EXIT
@@ -30,6 +43,7 @@ finish() {
   for name in "${!running[@]}"; do
     if wait "${running[$name]}"; then
       echo "passed  $name"
+      grep "^skipped" "$logs/$name"
     else
       echo "FAILED  $name"
       cat "$logs/$name"

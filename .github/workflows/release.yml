@@ -1,10 +1,12 @@
 # Publishes both images for x86-64 and ARM64 when a version tag such as v0.1.0
 # is pushed. The tags <version> and latest only appear after everything passed.
+# Started by hand for a branch, it does everything except publish them.
 name: Release
 
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -26,7 +28,7 @@ jobs:
         id: read
         run: |
           version="$(tools/version)"
-          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
             echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version"
             exit 1
           fi
@@ -43,23 +45,9 @@ jobs:
           persist-credentials: false
       - run: tools/check
 
-  # Runs code of others, so it has no right to publish anything.
-  check-images:
-    needs: version
-    strategy:
-      matrix:
-        runner: [ubuntu-latest, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: tools/check-images
-
   # Uploads the images without a tag, so nobody gets them yet.
   build:
-    needs: version
+    needs: [version, check]
     strategy:
       matrix:
         include:
@@ -119,9 +107,52 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Tests exactly what will be published. This runs code of others, so it has no
+  # right to publish anything.
+  check-images:
+    needs: [version, build]
+    strategy:
+      matrix:
+        include:
+          - architecture: amd64
+            runner: ubuntu-latest
+          - architecture: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: digests-${{ matrix.architecture }}
+          path: digests
+      - name: Fetch the uploaded images
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          TOKEN: ${{ github.token }}
+        run: |
+          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
+          fetch() {
+            local uploaded
+            uploaded="$(<"digests/$1-${{ matrix.architecture }}")"
+            docker pull "$uploaded"
+            docker tag "$uploaded" "$2:$VERSION"
+          }
+          fetch kernel perigee
+          fetch userspace perigee-user
+          docker logout ghcr.io
+      - run: tools/check-images --existing
+
   # One name for both kinds of computer. Docker picks the right image.
   publish:
-    needs: [version, check, check-images, build]
+    needs: [version, check-images]
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -2,7 +2,7 @@
 # Starts an image as a computer of its own, without any network, and prints what
 # it says. The image needs a kernel at /kernel and a first program at
 # /machine/init, which says "machine: everything passed" at the end. The
-# processor is emulated if this computer has another one.
+# processor is emulated if this computer has another one, or cannot share its own.
 #
 #   tests/machine/boot <image> <minutes> [<folder that becomes /extra>]
 set -euo pipefail
@@ -13,15 +13,15 @@ emulator="$(docker build --quiet --file "$folder/emulator.Dockerfile" "$folder")
 
 parameters="quiet panic=-1 rdinit=/machine/init"
 case "$architecture" in
-  amd64) computer=(qemu-system-x86_64 -machine q35 -append "console=ttyS0 $parameters") ;;
-  arm64) computer=(qemu-system-aarch64 -machine virt -append "console=ttyAMA0 $parameters") ;;
+  amd64) emulated=max computer=(qemu-system-x86_64 -machine q35 -append "console=ttyS0 $parameters") ;;
+  arm64) emulated="max,pauth-impdef=on" computer=(qemu-system-aarch64 -machine virt -append "console=ttyAMA0 $parameters") ;;
 esac
 run=(--rm --network none)
-if [[ "$architecture" == "$(docker version --format '{{.Server.Arch}}')" ]]; then
+if [[ "$architecture" == "$(docker version --format '{{.Server.Arch}}')" && -e /dev/kvm ]]; then
   run+=(--device /dev/kvm)
   computer+=(-accel kvm -cpu host -smp 4)
 else
-  computer+=(-accel "tcg,thread=multi" -cpu "max,pauth-impdef=on" -smp 2)
+  computer+=(-accel "tcg,thread=multi" -cpu "$emulated" -smp 2)
 fi
 
 work="$(mktemp --directory)"

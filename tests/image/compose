@@ -11,6 +11,12 @@ compose() {
   docker compose --project-name "$name" --file "$project/docker-compose.yml" "${more[@]}" --file "$changes" "$@"
 }
 
+# Compose reports its progress as if it were errors.
+start() {
+  local said
+  said="$(compose up --detach --no-build --quiet-pull "$@" 2>&1)" || { echo "$said" >&2; return 1; }
+}
+
 clean_up() {
   compose down --volumes --timeout 5 >/dev/null 2>&1 || true
   rm "$changes" "$guide"
@@ -46,7 +52,7 @@ services:
       INIT_HOST: vpn.example.test
       INIT_PORT: "51820"
 END
-  compose up --detach --no-build --quiet-pull 2>/dev/null
+  start
   local address
   address="$(docker port "$name" 51821/tcp)"
   for _ in {1..60}; do
@@ -68,6 +74,12 @@ END
 try "$1" wireguard
 try "$2" "tun type tun" --file "$project/docker-compose.userspace.yml"
 
+docker_version="$(docker version --format '{{.Server.Version}}')"
+if [[ "$(printf '%s\n' 28.1 "$docker_version" | sort --version-sort | head -n 1)" != 28.1 ]]; then
+  echo "skipped the example with a proxy, which needs Docker 28.1 instead of $docker_version"
+  exit
+fi
+
 # With two networks, the devices must always leave through the right one.
 warning="Devices may not reach the internet"
 start_with_proxy() {
@@ -83,7 +95,7 @@ networks:
   proxy:
     name: $name-proxy
 END
-  compose up --detach --no-build --quiet-pull --force-recreate perigee 2>/dev/null
+  start --force-recreate perigee
   # The hooks run last, after any warning.
   for _ in {1..60}; do
     docker exec "$name" iptables -t nat -S POSTROUTING 2>/dev/null | grep "o eth0 -j MASQUERADE" >/dev/null && return
