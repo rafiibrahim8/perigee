@@ -8,8 +8,8 @@ A web interface for WireGuard: add devices, scan a QR code, and see who is conne
 
 | Image | Who carries the traffic | For whom |
 |---|---|---|
-| `perigee:<version>` (default) | The Linux kernel | Nearly everyone. Faster |
-| `perigee-user:<version>` | The program `wireguard-go` or `amneziawg-go` in the container | Computers whose kernel has no WireGuard |
+| `ghcr.io/rafiibrahim8/perigee:<version>` (default) | The Linux kernel | Nearly everyone. Faster |
+| `ghcr.io/rafiibrahim8/perigee-user:<version>` | The program `wireguard-go` or `amneziawg-go` in the container | Computers whose kernel has no WireGuard |
 
 The default image contains no such program, and **ends with an error if the kernel does not support WireGuard**. Linux has included it since version 5.6. Neither image ever switches to the other way by itself.
 
@@ -17,17 +17,19 @@ The tag `latest` is always the newest release. The Compose files name a version 
 
 ## Start
 
-You need Linux on x86-64 or ARM64, and Docker with Compose. No finished images are published yet, so this builds one, which takes a few minutes:
+You need Linux on x86-64 or ARM64, and Docker with Compose. In the folder with our [`docker-compose.yml`](docker-compose.yml):
 
 ```shell
-docker compose up --build --detach
+docker compose up --detach
 ```
 
-If the log (`docker compose logs`) says that the kernel does not support WireGuard, use the other image:
+If the log (`docker compose logs`) says that the kernel does not support WireGuard, use the other image, with [`docker-compose.userspace.yml`](docker-compose.userspace.yml) in the same folder:
 
 ```shell
-docker compose -f docker-compose.yml -f docker-compose.userspace.yml up --build --detach
+docker compose -f docker-compose.yml -f docker-compose.userspace.yml up --detach
 ```
+
+To build the image yourself, get the whole repository and add `--build`.
 
 Then open UDP port 51820 in your firewall and router. The web interface only listens on the server itself, because whoever opens it first creates the administrator. Reach it through SSH from your own computer, and visit <http://localhost:51821>:
 

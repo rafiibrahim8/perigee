@@ -25,8 +25,8 @@ awk '/^## Caddy/{is_here=1} /^## nginx/{is_here=0} /^```/{is_code=0} is_here && 
 
 # A new version must not leave the old one in the Compose files.
 version="$(docker run --rm --network none --entrypoint perigee "$1" --version)"
-grep --quiet "image: perigee:${version##* }$" "$project/docker-compose.yml"
-grep --quiet "image: perigee-user:${version##* }$" "$project/docker-compose.userspace.yml"
+grep --quiet "image: ghcr.io/rafiibrahim8/perigee:${version##* }$" "$project/docker-compose.yml"
+grep --quiet "image: ghcr.io/rafiibrahim8/perigee-user:${version##* }$" "$project/docker-compose.userspace.yml"
 
 try() {
   local image="$1" kind="$2"

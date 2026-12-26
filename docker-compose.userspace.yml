@@ -4,7 +4,7 @@
 #   docker compose -f docker-compose.yml -f docker-compose.userspace.yml up -d
 services:
   perigee:
-    image: perigee-user:0.1.0
+    image: ghcr.io/rafiibrahim8/perigee-user:0.1.0
     build:
       target: userspace
     devices:

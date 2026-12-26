@@ -12,11 +12,11 @@ wg-easy silently uses a program if the kernel has no WireGuard. Here you choose.
 sudo modprobe wireguard && echo "Use the image perigee"
 ```
 
-If that fails, use the image `perigee-user`. With `EXPERIMENTAL_AWG=true`, ask for `amneziawg` instead. No finished images are published yet, so build the one you need in the folder of this project:
+If that fails, use the image `perigee-user`. With `EXPERIMENTAL_AWG=true`, ask for `amneziawg` instead. Fetch the one you need now, so the change is quick later:
 
 ```shell
-docker build --tag perigee:0.1.0 --target kernel .
-docker build --tag perigee-user:0.1.0 --target userspace .
+docker pull ghcr.io/rafiibrahim8/perigee:0.1.0
+docker pull ghcr.io/rafiibrahim8/perigee-user:0.1.0
 ```
 
 ### 2. Make a copy
@@ -46,7 +46,7 @@ In your Compose file, only the image has to change. The other lines are better, 
 ```yaml
 services:
   wg-easy:
-    image: perigee:0.1.0 # or perigee-user:0.1.0
+    image: ghcr.io/rafiibrahim8/perigee:0.1.0 # or ghcr.io/rafiibrahim8/perigee-user:0.1.0
     stop_grace_period: 5m
     cap_add:
       - NET_ADMIN # SYS_MODULE is not needed any more
