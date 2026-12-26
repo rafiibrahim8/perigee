@@ -1,0 +1,4 @@
+#!/bin/sh
+# The name that these commands have in wg-easy.
+[ $# -gt 0 ] || set -- --help
+exec perigee "$@"

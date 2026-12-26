@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Shows the web interface with a pretended tunnel. Only this computer can open
+# it, and everything is gone when it ends.
+#
+#   tools/demo [<port>]
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+port="${1:-8080}"
+
+tools/web build >/dev/null
+tools/cargo build --quiet --package perigee --example demo
+read -r image programs < <(tools/cargo locate build)
+
+echo "http://localhost:$port  name: admin  password: correct horse battery"
+exec docker run --rm --init --publish "127.0.0.1:$port:8080" \
+  --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:mode=1777 \
+  --cap-drop ALL --security-opt no-new-privileges --memory 512m \
+  --env PORT=8080 --env INSECURE=true --volume "$programs:/target:ro" \
+  "$image" /target/debug/examples/demo 7

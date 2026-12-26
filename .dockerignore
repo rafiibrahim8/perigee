@@ -1,0 +1,11 @@
+# Only what the image is made of. Nothing else can end up in it by accident.
+*
+!Cargo.toml
+!Cargo.lock
+!LICENSE
+!crates
+!docker
+!web
+web/dist
+web/node_modules
+web/tests

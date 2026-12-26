@@ -1,0 +1,55 @@
+#!/bin/sh
+# Starts the panel with the kind of iptables that works here. Rules of the old
+# and the new kind apply together, so with the network of the host, the panel
+# has to use the one that is in use already.
+set -eu
+
+attempt=WG_PANEL_ATTEMPT
+
+can_change_addresses() {
+  nat="$1 -w 5 -t nat"
+  { $nat -N "$attempt" || $nat -F "$attempt"; } && $nat -A "$attempt" -j MASQUERADE
+  result=$?
+  $nat -F "$attempt"
+  $nat -X "$attempt"
+  return $result
+}
+
+# These files say that they are empty even if they are not.
+old_is_in_use() {
+  [ -n "$(cat /proc/net/ip_tables_names /proc/net/ip6_tables_names 2>/dev/null)" ]
+}
+
+# Prefers a kind that also works for IPv6, which may be turned off here.
+choose() {
+  for kind in "$@"; do
+    can_change_addresses "iptables-$kind" && can_change_addresses "ip6tables-$kind" && return
+  done
+  for kind in "$@"; do
+    can_change_addresses "iptables-$kind" && return
+  done
+  kind=none
+}
+
+is_old=false
+kinds="nft legacy"
+if old_is_in_use; then
+  is_old=true
+  kinds="legacy nft"
+fi
+# shellcheck disable=SC2086
+choose $kinds >/dev/null 2>&1
+
+case "$kind" in
+  legacy)
+    echo "Using the old kind of iptables" >&2
+    export PATH="/usr/local/lib/old-iptables:$PATH"
+    ;;
+  nft)
+    ! "$is_old" || echo "Something else uses the old kind of iptables here, which may block the VPN. The panel could use it, too, with NET_RAW." >&2
+    ;;
+  none)
+    echo "iptables does not work here. It needs NET_ADMIN, and its old kind NET_RAW, too." >&2
+    ;;
+esac
+exec perigee

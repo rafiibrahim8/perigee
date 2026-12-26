@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Runs every quick check, most of them at once. All of them must pass before a change is done.
+set -uo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+tools/cargo download || exit 1
+tools/web download || exit 1
+# The program contains the interface.
+tools/web build || exit 1
+
+logs="$(mktemp --directory)"
+trap 'rm -r "$logs"' EXIT
+
+declare -A running
+start() {
+  local name="$1"
+  shift
+  "$@" >"$logs/$name" 2>&1 &
+  running[$name]=$!
+}
+
+start format tools/cargo fmt --all --check
+start lint tools/cargo clippy --workspace --all-targets -- --deny warnings
+start tests tools/cargo test --workspace
+start kernel tests/network/kernel
+start audit tools/cargo audit
+start web-audit tools/web audit
+start web-format tools/web format
+start web-types tools/web check
+start web-tests tools/web test
+
+failed=0
+finish() {
+  for name in "${!running[@]}"; do
+    if wait "${running[$name]}"; then
+      echo "passed  $name"
+    else
+      echo "FAILED  $name"
+      cat "$logs/$name"
+      failed=1
+    fi
+  done
+  running=()
+}
+finish
+# A browser that has to wait for the others would only seem broken.
+start interface tests/interface
+finish
+exit "$failed"

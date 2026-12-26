@@ -1,0 +1,114 @@
+#!/usr/bin/env -S python3 -I
+"""Checks that wg-easy can still use a database after our store upgraded it.
+
+    tests/comparison/upgrade <older image> <newer image>
+
+The older panel creates a database. One copy goes straight to the newer panel,
+the other passes through our store first. Both must then give the same answers.
+With the older image twice, this checks going back to the version one came from.
+"""
+
+import os
+import subprocess
+import sys
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from servers import PASSWORD, USERNAME, Server, docker  # noqa: E402
+
+CARGO = Path(__file__).resolve().parents[2] / "tools/cargo"
+CLIENTS = 3
+QUESTIONS = [
+    "/api/client",
+    "/api/session",
+    "/api/admin/general",
+    "/api/admin/hooks",
+    "/api/admin/interface",
+    "/api/admin/userconfig",
+    *(f"/api/client/{number}" for number in range(1, CLIENTS + 1)),
+    *(f"/api/client/{number}/configuration" for number in range(1, CLIENTS + 1)),
+]
+
+
+def new_volume(cleanup):
+    name = f"perigee-upgrade-{uuid.uuid4().hex[:12]}"
+    docker("volume", "create", name)
+    cleanup.callback(docker, "volume", "rm", name, check=False)
+    return name
+
+
+def in_volumes(image, script, *volumes):
+    mounts = [part for name in volumes for part in ("--volume", f"{name}:/{name}")]
+    docker("run", "--rm", "--network", "none", *mounts, "--entrypoint", "sh", image, "-c", script)
+
+
+def log_in(server):
+    body = {"username": USERNAME, "password": PASSWORD, "remember": False}
+    answer = server.request("POST", "/api/auth/password", body)
+    assert answer["status"] == 200, answer
+
+
+def fill(server):
+    log_in(server)
+    for number in range(CLIENTS):
+        body = {"name": f"Client {number} 📺", "expiresAt": "2099-01-01" if number else None}
+        answer = server.request("POST", "/api/client", body)
+        assert answer["status"] == 200, answer
+    assert server.request("POST", "/api/client/2/disable")["status"] == 200
+    assert server.request("POST", "/api/client/3/generateOneTimeLink")["status"] == 200
+
+
+def open_with_our_store(image, volume):
+    in_volumes(image, f"chown -R {os.getuid()}:{os.getgid()} /{volume}", volume)
+    command = [CARGO, "run", "--quiet", "--package", "perigee-store", "--example", "open"]
+    environment = os.environ | {"DATA_VOLUME": volume}
+    finished = subprocess.run(
+        [*command, "--", "/data/wg-easy.db"], env=environment, capture_output=True, text=True, check=False
+    )
+    assert finished.returncode == 0, finished.stderr
+    return finished.stdout.strip()
+
+
+def answers(image, volume):
+    with Server(image, volume) as server:
+        log_in(server)
+        return {path: ask(server, path) for path in QUESTIONS}
+
+
+def ask(server, path):
+    answer = server.request("GET", path)
+    return answer["status"], answer["body"]
+
+
+def main(older, newer):
+    with ExitStack() as cleanup, ThreadPoolExecutor() as threads:
+        untouched, ours, fresh = (new_volume(cleanup) for _ in range(3))
+        with Server(older, untouched) as server:
+            fill(server)
+        in_volumes(newer, f"cp -a /{untouched}/. /{ours}/", untouched, ours)
+        opened = open_with_our_store(newer, ours)
+        assert opened == f"{CLIENTS} clients", opened
+        open_with_our_store(newer, fresh)
+
+        images = [newer] * 3
+        expected, upgraded, created = threads.map(answers, images, [untouched, ours, fresh])
+
+    different = [path for path in QUESTIONS if upgraded[path] != expected[path]]
+    for path in different:
+        print(f"{path}\n  untouched: {expected[path]}\n  upgraded:  {upgraded[path]}")
+    failed = [path for path, (status, _) in expected.items() if status != 200]
+    assert not failed, f"the original itself refused {failed}"
+    assert created["/api/client"][0] == 200, "the original cannot use a database that we created"
+    print(f"{len(QUESTIONS)} answers, {len(different)} differ")
+    return bool(different)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    sys.exit(main(*sys.argv[1:]))

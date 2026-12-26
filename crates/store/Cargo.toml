@@ -1,0 +1,23 @@
+[package]
+name = "perigee-store"
+description = "The panel's database, shared with wg-easy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+jiff.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+perigee-core.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

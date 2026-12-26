@@ -1,0 +1,75 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "AGPL-3.0-only"
+repository = "https://github.com/rafiibrahim8/perigee"
+publish = false
+
+[workspace.dependencies]
+argon2 = "0.6"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+base64 = "0.23"
+clap = { version = "4.6", default-features = false, features = ["error-context", "help", "std", "usage"] }
+form_urlencoded = "1.2"
+getrandom = "0.4"
+hyper = { version = "1.13", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["server-graceful", "service", "tokio"] }
+jiff = { version = "1.1", default-features = false, features = ["std"] }
+jsonwebtoken = { version = "12.0", default-features = false, features = ["aws_lc_rs"] }
+percent-encoding = "2.3"
+proptest = "1.12"
+qrcode = { version = "0.15", default-features = false, features = ["std", "svg"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+rustix = { version = "1.1", features = ["net", "process"] }
+rusqlite = { version = "0.44", features = ["backup", "bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+hmac = "0.13"
+sha2 = "0.11"
+tempfile = "3.27"
+thiserror = "2.0"
+tokio = { version = "1.54", features = ["net", "rt-multi-thread", "signal", "sync", "time"] }
+totp-rs = { version = "6.0", default-features = false, features = ["alloc"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+unicode-normalization = "0.1"
+unicode-properties = "0.1"
+perigee-core = { path = "crates/core", version = "0.1.0" }
+perigee-net = { path = "crates/net", version = "0.1.0" }
+perigee-store = { path = "crates/store", version = "0.1.0" }
+x25519-dalek = { version = "3.0", default-features = false, features = ["static_secrets", "zeroize"] }
+zeroize = "1.9"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+panic = "deny"
+print_stdout = "deny"
+todo = "deny"
+unwrap_used = "deny"
+missing_errors_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+
+# Tests hash real passwords, which takes seconds without this.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+overflow-checks = true

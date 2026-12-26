@@ -1,0 +1,127 @@
+#!/usr/bin/env -S python3 -I
+"""Checks that wg-easy can be replaced by our image, and the other way round.
+
+    tests/image/swap <wg-easy image> <our image>...
+
+wg-easy gets clients, and one of them connects. Then each of our images runs
+with a copy of its data, and wg-easy again with what ours left. The device must
+come back every time with the configuration that it got at the beginning.
+"""
+
+import json
+import runpy
+import sys
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+TESTS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TESTS / "comparison"))
+
+from servers import docker, server_for  # noqa: E402
+
+traffic = runpy.run_path(str(TESTS / "network/traffic"))
+Device, Panel, wait_until, passed = (traffic[name] for name in ("Device", "Panel", "wait_until", "passed"))
+GATEWAYS = (traffic["IPV4_GATEWAY"], traffic["IPV6_GATEWAY"])
+QUESTIONS = ["/api/admin/general", "/api/admin/hooks", "/api/admin/interface", "/api/admin/userconfig"]
+CHANGING = {"updatedAt", "latestHandshakeAt", "endpoint", "transferRx", "transferTx"}
+
+
+class Volume:
+    def __init__(self):
+        self.name = f"perigee-swap-{uuid.uuid4().hex[:12]}"
+
+    def __enter__(self):
+        docker("volume", "create", self.name)
+        return self.name
+
+    def __exit__(self, *_):
+        docker("volume", "rm", self.name, check=False)
+
+
+def copy(image, source, target):
+    mounts = ["--volume", f"{source}:/from:ro", "--volume", f"{target}:/to"]
+    docker("run", "--rm", "--network", "none", *mounts, "--entrypoint", "cp", image, "-a", "/from/.", "/to/")
+
+
+def lasting(value):
+    """Leaves out what differs without any change of the settings."""
+    if isinstance(value, dict):
+        return {name: lasting(entry) for name, entry in value.items() if name not in CHANGING}
+    return [lasting(entry) for entry in value] if isinstance(value, list) else value
+
+
+def state(panel):
+    """Fields that only one of the two knows are none of the other's business."""
+    known = {path: lasting(json.loads(panel.ask("GET", path))) for path in QUESTIONS}
+    for client in panel.clients():
+        path = f"/api/client/{client['id']}"
+        known[path] = lasting(json.loads(panel.ask("GET", path)))
+        known[f"{path}/configuration"] = {"text": panel.configuration(client)}
+    return known
+
+
+def differences(before, after):
+    return [
+        f"{path} {name}: {before[path][name]!r} became {after[path][name]!r}"
+        for path in before.keys() & after.keys()
+        for name in before[path].keys() & after[path].keys()
+        if before[path][name] != after[path][name]
+    ]
+
+
+def connect(server, configuration):
+    device = Device(server, "laptop")
+    try:
+        device.connect(configuration, traffic["TUNNEL"])
+        for gateway in GATEWAYS:
+            assert wait_until(lambda gateway=gateway: device.reaches(gateway), 30), f"no answer from {gateway}"
+    finally:
+        docker("rm", "--force", "--volumes", device.name, check=False)
+
+
+def begin(image, volume):
+    with server_for(image, volume) as server:
+        panel = Panel(server)
+        laptop = panel.create("Laptop 📺")
+        phone = panel.create("Phone", "2099-01-01")
+        panel.ask("POST", f"/api/client/{phone['id']}/disable")
+        connect(server, panel.configuration(laptop))
+        return panel.configuration(laptop), state(panel)
+
+
+def continue_with(image, volume, configuration, before, name):
+    """Returns the state after adding a client with this name."""
+    with server_for(image, volume) as server:
+        panel = Panel(server)
+        now = state(panel)
+        assert before.keys() == now.keys(), f"{before.keys()} became {now.keys()}"
+        changed = differences(before, now)
+        assert not changed, "\n".join(changed)
+        connect(server, configuration)
+        connect(server, panel.configuration(panel.create(name)))
+        return state(panel)
+
+
+def main(original, *ours):
+    with Volume() as untouched:
+        configuration, before = begin(original, untouched)
+        passed(f"{original} has a connected device")
+        with ThreadPoolExecutor() as threads:
+            list(threads.map(lambda image: there_and_back(original, image, untouched, configuration, before), ours))
+
+
+def there_and_back(original, image, untouched, configuration, before):
+    with Volume() as swapped:
+        copy(original, untouched, swapped)
+        after = continue_with(image, swapped, configuration, before, "Made by the port")
+        passed(f"{image} continues with the same clients and settings")
+        continue_with(original, swapped, configuration, after, "Made after going back")
+        passed(f"{original} continues after {image}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 3:
+        sys.exit(__doc__)
+    main(*sys.argv[1:])

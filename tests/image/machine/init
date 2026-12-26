@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# The first and only program of the machine. Starts the panel as the image does,
+# connects a device to it and stops it again.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+# It did not exist when this program started.
+exec </dev/console >/dev/console 2>&1
+ln -s /proc/self/fd /dev/fd
+ln -s /proc/self/fd/0 /dev/stdin
+mkdir -p /dev/net /run/lock
+[[ -e /dev/net/tun ]] || mknod /dev/net/tun c 10 200
+
+page=http://127.0.0.1:51821
+# A slow, emulated computer needs patience.
+patience=(--silent --show-error --max-time 60)
+
+wait_for() {
+  for _ in {1..300}; do
+    "$@" >/dev/null 2>&1 && return
+    sleep 1
+  done
+  echo "machine: waited in vain for: $*"
+  return 1
+}
+
+ask() {
+  curl "${patience[@]}" --fail-with-body --cookie /run/cookies --cookie-jar /run/cookies \
+    --header "Content-Type: application/json" "$@"
+}
+
+connect_a_device() {
+  ip netns add device &&
+    ip link add cable type veth peer name cable netns device &&
+    ip address add 192.0.2.1/24 dev cable && ip link set dev cable up &&
+    ip --netns device address add 192.0.2.2/24 dev cable &&
+    ip --netns device link set dev cable up &&
+    sed -i '/^DNS/d; s/^AllowedIPs.*/AllowedIPs = 10.8.0.0\/24/; s/^Endpoint.*:/Endpoint = 192.0.2.1:/' /run/device.conf &&
+    ip netns exec device wg-quick up /run/device.conf
+}
+
+test_panel() {
+  echo 1 >/proc/sys/net/ipv4/ip_forward
+  ip link set dev lo up
+  source /machine/settings
+  INSECURE=true DISABLE_IPV6=true INIT_ENABLED=true INIT_USERNAME=admin \
+    INIT_PASSWORD=only-for-this-machine INIT_HOST=vpn.example.test INIT_PORT=51820 tini -- start &
+  panel=$!
+  wait_for curl "${patience[@]}" --fail "$page/api/information" || return 1
+  wait_for wg show wg0 public-key || return 1
+  local kind="tun type tun"
+  [[ "$TUNNEL_DRIVER" == userspace ]] || kind=wireguard
+  ip -details link show dev wg0 | grep "$kind" || return 1
+  echo "machine: $(uname -m), $TUNNEL_DRIVER, $(iptables --version)"
+  wait_for sh -c "iptables --list-rules FORWARD | grep wg0" || return 1
+  ask --data '{"username":"admin","password":"only-for-this-machine","remember":false}' "$page/api/auth/password" &&
+    ask --data '{"name":"Device","expiresAt":null}' "$page/api/client" &&
+    ask "$page/api/client/1/configuration" >/run/device.conf && connect_a_device || return 1
+  wait_for ip netns exec device curl "${patience[@]}" --fail http://10.8.0.1:51821/api/information || return 1
+  echo "machine: a device reaches the panel through the tunnel"
+  kill "$panel" && wait "$panel" || return 1
+  [[ ! -e /sys/class/net/wg0 ]] && echo "machine: everything passed"
+}
+
+test_panel 2>&1 || echo "machine: FAILED"
+sync
+echo o >/proc/sysrq-trigger
+sleep 60

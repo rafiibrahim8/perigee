@@ -1,0 +1,238 @@
+*,
+::before,
+::after {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+html {
+  /* Pages with and without a scroll bar have the same width. */
+  scrollbar-gutter: stable;
+}
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  font:
+    var(--regular) var(--text-size) / 1.45 var(--font),
+    system-ui,
+    sans-serif;
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+button {
+  cursor: pointer;
+}
+::placeholder {
+  color: var(--dim);
+  opacity: 1;
+}
+button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+a {
+  color: var(--link);
+}
+:focus-visible {
+  outline: 3px solid var(--link);
+  outline-offset: 2px;
+}
+h1,
+h2,
+p,
+ul,
+figure {
+  margin: 0;
+}
+h1 {
+  font-size: 28px;
+  line-height: 1.15;
+  font-weight: var(--strong);
+  letter-spacing: var(--tight);
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+[data-design='ledger'] h1 {
+  font-size: 20px;
+}
+h2 {
+  font-size: 1.2em;
+  font-weight: var(--strong);
+  letter-spacing: var(--tight);
+}
+strong {
+  font-weight: var(--medium);
+}
+code,
+pre {
+  font:
+    0.94em / 1.55 ui-monospace,
+    Menlo,
+    Consolas,
+    monospace;
+  overflow-wrap: anywhere;
+}
+.dim {
+  color: var(--dim);
+}
+/* Only for people who hear the page. */
+.spoken {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 18px;
+  border: 1px solid var(--field);
+  border-radius: var(--button-corner);
+  background: none;
+  color: var(--text);
+  font-weight: var(--medium);
+  text-decoration: none;
+  white-space: nowrap;
+}
+/* Some languages need two lines. */
+@media (max-width: 800px) {
+  .button {
+    padding-block: 4px;
+    line-height: 1.2;
+    text-align: center;
+    white-space: normal;
+  }
+}
+[data-design='ledger'] .button {
+  min-height: 38px;
+  padding: 0 14px;
+}
+/* Weaker than the kinds below, which keep their own background. */
+.button:where(:hover:not(:disabled)) {
+  background: var(--soft);
+}
+.button.main {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.button.quiet {
+  border-color: transparent;
+}
+.button.risky {
+  border-color: transparent;
+  color: var(--danger);
+}
+.button.destructive {
+  background: var(--danger-bg);
+  border-color: var(--danger-bg);
+  color: #fff;
+}
+
+/* A group of buttons, and rows of fields that wrap when they must. */
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
+  gap: 18px;
+  align-items: start;
+}
+
+/* What is still on its way, and what waits for it. Answers usually arrive so
+   soon that an announcement would only flicker. */
+.pending,
+:is(dialog, .door):has(.pending) {
+  animation: appear 0s 0.4s backwards !important;
+}
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+.sheet {
+  min-width: 0;
+}
+.sheet:has(.pending) {
+  min-height: calc(100vh - 200px);
+}
+[data-design='orbit'] .sheet {
+  background: var(--panel);
+  border-radius: var(--panel-corner);
+  padding: 6px 30px;
+}
+.group {
+  display: grid;
+  gap: 18px;
+  padding: 26px 0;
+  border-top: 1px solid var(--line);
+  scroll-margin-top: 12px;
+}
+.group:first-child {
+  border-top: 0;
+}
+:is([data-design='ledger'], [data-design='tide']) .group:first-child {
+  padding-top: 4px;
+}
+.group h2 + p {
+  margin-top: -12px;
+  max-width: 62ch;
+  color: var(--dim);
+}
+
+.lines {
+  list-style: none;
+  padding: 0;
+}
+.lines li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 18px;
+  padding: 13px 0;
+  border-top: 1px solid var(--line);
+}
+.lines li:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.lines li > div:first-child {
+  flex: 1 1 230px;
+  min-width: 0;
+}
+.lines p {
+  color: var(--dim);
+}
+
+@media (max-width: 800px) {
+  [data-design='orbit'] .sheet {
+    padding: 2px 18px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

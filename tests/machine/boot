@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Starts an image as a computer of its own, without any network, and prints what
+# it says. The image needs a kernel at /kernel and a first program at
+# /machine/init, which says "machine: everything passed" at the end. The
+# processor is emulated if this computer has another one.
+#
+#   tests/machine/boot <image> <minutes> [<folder that becomes /extra>]
+set -euo pipefail
+folder="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+image="$1" minutes="$2" extra="${3:-}"
+architecture="$(docker image inspect --format '{{.Architecture}}' "$image")"
+emulator="$(docker build --quiet --file "$folder/emulator.Dockerfile" "$folder")"
+
+parameters="quiet panic=-1 rdinit=/machine/init"
+case "$architecture" in
+  amd64) computer=(qemu-system-x86_64 -machine q35 -append "console=ttyS0 $parameters") ;;
+  arm64) computer=(qemu-system-aarch64 -machine virt -append "console=ttyAMA0 $parameters") ;;
+esac
+run=(--rm --network none)
+if [[ "$architecture" == "$(docker version --format '{{.Server.Arch}}')" ]]; then
+  run+=(--device /dev/kvm)
+  computer+=(-accel kvm -cpu host -smp 4)
+else
+  computer+=(-accel "tcg,thread=multi" -cpu "max,pauth-impdef=on" -smp 2)
+fi
+
+work="$(mktemp --directory)"
+container="$(docker create --platform "linux/$architecture" "$image")"
+name="perigee-machine-$$-$RANDOM"
+clean_up() {
+  docker rm --force "$name" "$container" >/dev/null 2>&1 || true
+  rm -r "$work"
+}
+trap clean_up EXIT
+trap 'exit 143' INT TERM
+docker export "$container" >"$work/files.tar"
+[[ -z "$extra" ]] || run+=(--volume "$extra:/extra:ro")
+
+# As root of the container, so that the files belong to root in the machine.
+timeout "${minutes}m" docker run "${run[@]}" --name "$name" --volume "$work:/work:ro" "$emulator" bash -euc '
+  mkdir /files && tar -xf /work/files.tar -C /files
+  mv /files/kernel /kernel
+  [ ! -d /extra ] || cp -r /extra /files/
+  (cd /files && find . | cpio -o -H newc --quiet) >/start
+  rm -r /files
+  exec "$@" -m 4G -nic none -nographic -no-reboot -kernel /kernel -initrd /start' _ "${computer[@]}" </dev/null | tee "$work/log"
+grep --quiet "^machine: everything passed" "$work/log"

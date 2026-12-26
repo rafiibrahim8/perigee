@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Builds both images for this computer and runs every test of them, most of them
+# at once. Without other wg-easy images, they switch from and to its last release.
+#
+#   tools/check-images [<wg-easy image>...]
+set -uo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+if (($# == 0)); then
+  set -- wg-easy-released:15.5.0
+  docker build --quiet --tag "$1" - <tests/comparison/released.Dockerfile >/dev/null || exit 1
+fi
+originals=("$@")
+
+kernel="$(tools/image kernel 2>/dev/null)" && userspace="$(tools/image userspace 2>/dev/null)" ||
+  { echo "An image could not be built. Run tools/image to see why." >&2; exit 1; }
+
+logs="$(mktemp --directory)"
+trap 'rm -r "$logs"' EXIT
+
+declare -A running
+start() {
+  local name="$1"
+  shift
+  "$@" >"$logs/$name" 2>&1 &
+  running[$name]=$!
+}
+
+failed=0
+finish() {
+  for name in "${!running[@]}"; do
+    if wait "${running[$name]}"; then
+      echo "passed  $name"
+    else
+      echo "FAILED  $name"
+      cat "$logs/$name"
+      failed=1
+    fi
+  done
+  running=()
+}
+
+start contents tests/image/contents "$kernel" "$userspace"
+start compose tests/image/compose "$kernel" "$userspace"
+start machine tests/image/machine/run "$kernel"
+for original in "${originals[@]}"; do
+  start "swap-${original//[\/:]/-}" tests/image/swap "$original" "$kernel" "$userspace"
+done
+finish
+# These count lost packets, so they get the computer for themselves.
+start traffic tests/network/traffic "$kernel"
+start traffic-userspace tests/network/traffic --driver "$userspace"
+finish
+exit "$failed"

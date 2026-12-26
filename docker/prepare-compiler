@@ -1,0 +1,25 @@
+#!/bin/sh
+# Provides `target-cc`, a C compiler for the computer that will run the image,
+# which may have another kind of processor than the one that builds it.
+#
+#   prepare-compiler <amd64|arm64>
+set -eu
+case "$1" in
+  amd64) processor=x86_64 ;;
+  arm64) processor=aarch64 ;;
+  *) echo "Only amd64 and arm64 are supported, not $1" >&2; exit 1 ;;
+esac
+echo "$processor" >/target-processor
+apk add --no-cache clang lld llvm
+
+# Only unpacked, because its programs may not run here.
+keys="/usr/share/apk/keys/$processor"
+apk add --no-cache --no-scripts --initdb --root /target-system --arch "$processor" \
+  --keys-dir "$keys" --repositories-file /etc/apk/repositories gcc linux-headers musl-dev
+
+cat >/usr/local/bin/target-cc <<END
+#!/bin/sh
+exec clang --target=$processor-alpine-linux-musl --sysroot=/target-system -fuse-ld=lld \
+  -Wno-unused-command-line-argument "\$@"
+END
+chmod +x /usr/local/bin/target-cc

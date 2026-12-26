@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Starts our Compose files as users would, except for the published ports.
+#
+#   tests/image/compose <kernel image> <userspace image>
+set -euo pipefail
+project="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+name="perigee-compose-$$-$RANDOM"
+changes="$(mktemp)"
+
+compose() {
+  docker compose --project-name "$name" --file "$project/docker-compose.yml" "${more[@]}" --file "$changes" "$@"
+}
+
+clean_up() {
+  compose down --volumes --timeout 5 >/dev/null 2>&1 || true
+  rm "$changes" "$guide"
+}
+trap clean_up EXIT
+trap 'exit 143' INT TERM
+
+# The example with a proxy, as somebody copies it from the guide.
+guide="$(mktemp)"
+awk '/^## Caddy/{is_here=1} /^## nginx/{is_here=0} /^```/{is_code=0} is_here && is_code; is_here && /^```yaml/{is_code=1}' \
+  "$project/docs/reverse-proxy.md" >"$guide"
+
+# A new version must not leave the old one in the Compose files.
+version="$(docker run --rm --network none --entrypoint perigee "$1" --version)"
+grep --quiet "image: perigee:${version##* }$" "$project/docker-compose.yml"
+grep --quiet "image: perigee-user:${version##* }$" "$project/docker-compose.userspace.yml"
+
+try() {
+  local image="$1" kind="$2"
+  shift 2
+  more=("$@")
+  cat >"$changes" <<END
+services:
+  perigee:
+    image: $image
+    container_name: $name
+    ports: !override
+      - "127.0.0.1::51821/tcp"
+    environment:
+      INIT_ENABLED: "true"
+      INIT_USERNAME: compose-admin
+      INIT_PASSWORD: compose-only-password
+      INIT_HOST: vpn.example.test
+      INIT_PORT: "51820"
+END
+  compose up --detach --no-build --quiet-pull 2>/dev/null
+  local address
+  address="$(docker port "$name" 51821/tcp)"
+  for _ in {1..60}; do
+    docker exec "$name" wg show wg0 public-key >/dev/null 2>&1 && break
+    sleep 0.5
+  done
+  curl --silent --fail --max-time 5 "http://$address/api/information" >/dev/null
+  docker exec "$name" ip -details link show dev wg0 | grep --quiet "$kind"
+  # What Docker asks once a minute.
+  docker exec "$name" sh -c "$(docker inspect --format '{{index .Config.Healthcheck.Test 1}}' "$name")"
+  local before=$SECONDS
+  compose stop 2>/dev/null
+  ((SECONDS - before < 10))
+  [[ "$(docker inspect --format '{{.State.ExitCode}}' "$name")" == 0 ]]
+  compose down --volumes 2>/dev/null
+  echo "passed  the Compose file for $kind"
+}
+
+try "$1" wireguard
+try "$2" "tun type tun" --file "$project/docker-compose.userspace.yml"
+
+# With two networks, the devices must always leave through the right one.
+warning="Devices may not reach the internet"
+start_with_proxy() {
+  local image="$1" other_name="${2:-}"
+  cat >"$changes" <<END
+services:
+  perigee:
+    image: $image
+    container_name: $name
+    ports: !reset []
+${other_name:+    networks: { wg: { interface_name: $other_name \} \}}
+networks:
+  proxy:
+    name: $name-proxy
+END
+  compose up --detach --no-build --quiet-pull --force-recreate perigee 2>/dev/null
+  # The hooks run last, after any warning.
+  for _ in {1..60}; do
+    docker exec "$name" iptables -t nat -S POSTROUTING 2>/dev/null | grep "o eth0 -j MASQUERADE" >/dev/null && return
+    sleep 0.5
+  done
+  echo "The tunnel did not start with a proxy" >&2
+  return 1
+}
+
+more=(--file "$guide")
+for _ in {1..4}; do
+  start_with_proxy "$1"
+  docker exec "$name" ip -4 route show default | grep "via 10.42.42.1 dev eth0" >/dev/null
+  said="$(docker logs "$name" 2>&1)"
+  if [[ "$said" == *"$warning"* ]]; then
+    echo "The example with a proxy uses the wrong network" >&2
+    exit 1
+  fi
+done
+start_with_proxy "$1" eth7
+said="$(docker logs "$name" 2>&1)"
+[[ "$said" == *"$warning"*"through eth7"* ]]
+compose down --volumes 2>/dev/null
+echo "passed  the example with a proxy"

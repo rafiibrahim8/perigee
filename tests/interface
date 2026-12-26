@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Uses the web interface with a real browser. The panels only pretend to have a
+# tunnel, and neither they nor the browser have a network.
+#
+#   tests/interface [<arguments of Playwright>]
+#
+# With SCREENSHOTS, pictures of every page go into that folder.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+BROWSER=mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
+
+tools/web build >/dev/null
+tools/cargo build --quiet --package perigee --example demo
+read -r image programs < <(tools/cargo locate build)
+modules="$(tools/web locate)"
+
+name="perigee-interface-$$"
+pictures="${SCREENSHOTS:-$(mktemp --directory)}"
+finish() {
+  docker rm --force "$name" >/dev/null 2>&1 || true
+  [[ -n "${SCREENSHOTS:-}" ]] || rm -r "$pictures"
+}
+trap finish EXIT
+
+confined=(
+  --user "$(id -u):$(id -g)"
+  --read-only --tmpfs /tmp:exec,mode=1777
+  --cap-drop ALL --security-opt no-new-privileges
+)
+
+# Tests that change something have a panel of their own: port and clients.
+docker run --detach --rm --init --name "$name" --network none "${confined[@]}" --memory 2g \
+  --volume "$programs:/target:ro" "$image" sh -c '
+    start() { INSECURE="${3:-true}" PORT="$1" /target/debug/examples/demo $2 & }
+    start 4000 7
+    start 4001 120
+    start 4002 ""
+    start 4003 7 false
+    start 4004 ""
+    for port in 4010 4011 4012 4013 4014 4015 4016; do start "$port" 7; done
+    wait
+  ' >/dev/null
+
+docker run --rm --init --network "container:$name" "${confined[@]}" --memory 4g --shm-size 1g \
+  --env CI=1 --env SCREENSHOTS --env HOME=/tmp \
+  --volume "$PWD:/workspace:ro" --volume "$modules:/workspace/web/node_modules:ro" \
+  --volume "$pictures:/pictures" --workdir /workspace/web \
+  "$BROWSER" node node_modules/@playwright/test/cli.js test "$@"

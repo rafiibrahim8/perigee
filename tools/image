@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Builds one of the two images and prints its name.
+#
+#   tools/image [kernel|userspace] [amd64|arm64]
+#
+# Without arguments, it is the one that relies on the kernel, for this computer.
+# Only images for another kind of computer have its name in theirs.
+set -euo pipefail
+project="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+kind="${1:-kernel}"
+here="$(docker version --format '{{.Server.Arch}}')"
+architecture="${2:-$here}"
+version="$("$project/tools/version")"
+
+case "$kind" in
+  kernel) image="perigee" ;;
+  userspace) image="perigee-user" ;;
+  *) echo "usage: tools/image [kernel|userspace] [amd64|arm64]" >&2; exit 2 ;;
+esac
+name="$image:$version"
+tags=(--tag "$name" --tag "$image:latest")
+if [[ "$architecture" != "$here" ]]; then
+  name+="-$architecture"
+  tags=(--tag "$name")
+fi
+docker buildx build --load --target "$kind" --platform "linux/$architecture" "${tags[@]}" "$project" >&2
+echo "$name"

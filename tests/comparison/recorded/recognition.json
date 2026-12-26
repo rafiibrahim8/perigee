@@ -1,0 +1,182 @@
+[
+ {
+  "text": "",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": " ",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": "1",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": "1.2.3",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": "1.2.3.4",
+  "isIp": true,
+  "isCidr": false
+ },
+ {
+  "text": "1.2.3.4.5",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": "01.2.3.4",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": "256.1.1.1",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": "1.2.3.4 ",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": "1.2.3.4/",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": "1.2.3.4/0",
+  "isIp": false,
+  "isCidr": true
+ },
+ {
+  "text": "1.2.3.4/00",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": "1.2.3.4/08",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": "1.2.3.4/32",
+  "isIp": false,
+  "isCidr": true
+ },
+ {
+  "text": "1.2.3.4/33",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": "1.2.3.4/-1",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": "1.2.3.4/+8",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": "1.2.3.4/2 4",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": "::",
+  "isIp": true,
+  "isCidr": false
+ },
+ {
+  "text": "::/0",
+  "isIp": false,
+  "isCidr": true
+ },
+ {
+  "text": "::/129",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": "::1/128",
+  "isIp": false,
+  "isCidr": true
+ },
+ {
+  "text": ":::",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": "1::2::3",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": "fe80::1%eth0",
+  "isIp": true,
+  "isCidr": false
+ },
+ {
+  "text": "fe80::1%eth0/64",
+  "isIp": false,
+  "isCidr": true
+ },
+ {
+  "text": "[::1]",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": "::ffff:1.2.3.4",
+  "isIp": true,
+  "isCidr": false
+ },
+ {
+  "text": "::ffff:1.2.3.4/96",
+  "isIp": false,
+  "isCidr": true
+ },
+ {
+  "text": "12345::",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": "g::",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": "1:2:3:4:5:6:7:8",
+  "isIp": true,
+  "isCidr": false
+ },
+ {
+  "text": "1:2:3:4:5:6:7:8:9",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": "example.com",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": "1.2.3.4\n",
+  "isIp": false,
+  "isCidr": false
+ },
+ {
+  "text": "١.٢.٣.٤",
+  "isIp": false,
+  "isCidr": false
+ }
+]

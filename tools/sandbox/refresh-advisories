@@ -1,0 +1,11 @@
+#!/bin/sh
+# Downloads the list of known vulnerabilities to where cargo-deny looks for it.
+set -eu
+database=/advisories/advisory-db-3157b0e258782691
+if [ -d "$database/.git" ]; then
+  git -C "$database" fetch --quiet --depth 1 origin main
+  git -C "$database" reset --quiet --hard FETCH_HEAD
+else
+  git clone --quiet --depth 1 --branch main https://github.com/RustSec/advisory-db "$database"
+  git -C "$database" fetch --quiet --depth 1 origin main
+fi

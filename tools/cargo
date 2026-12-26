@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Runs Cargo in a container, because building a library runs its code.
+#
+#   tools/cargo download          checks the locked libraries, then fetches them
+#   tools/cargo update [...]      changes Cargo.lock, runs no library
+#   tools/cargo audit             looks for known vulnerabilities and bad licenses
+#   tools/cargo locate <command>  prints the image and the volume with its results
+#   tools/cargo <anything else>   has no network and cannot change the project
+#
+# With DATA_VOLUME, that Docker volume is available at /data.
+set -euo pipefail
+
+project="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+command="${1:?usage: tools/cargo <command> [arguments]}"
+
+fingerprint() {
+  sha256sum | cut -c1-12
+}
+
+# Libraries can write to the build cache, so it is never shared between copies
+# of the project and does not outlive a change of libraries.
+libraries="$({ echo "$project"; cat "$project/Cargo.lock"; } | fingerprint)"
+cache="perigee-target-$libraries-$command"
+
+[[ "$command" == audit ]] && stage=audit || stage=default
+image="perigee-$stage:$(fingerprint <"$project/tools/sandbox/Dockerfile")"
+docker image inspect "$image" >/dev/null 2>&1 ||
+  docker build --quiet --target "$stage" --tag "$image" "$project/tools/sandbox" >/dev/null
+
+confined=(
+  docker run --rm --init
+  --user "$(id -u):$(id -g)"
+  --read-only --tmpfs /tmp:exec,mode=1777
+  --cap-drop ALL --security-opt no-new-privileges
+  --memory 8g --pids-limit 1024
+)
+read_project=(--volume "$project:/workspace:ro")
+read_registry=(--volume perigee-registry:/registry:ro)
+
+# A path instead of a name would open a folder of this computer to libraries.
+data=()
+if [[ -n "${DATA_VOLUME:-}" ]]; then
+  [[ "$DATA_VOLUME" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { echo "DATA_VOLUME must be a volume name" >&2; exit 2; }
+  data=(--volume "$DATA_VOLUME:/data")
+fi
+change_registry=(--volume perigee-registry:/registry)
+
+case "$command" in
+  locate)
+    echo "$image" "perigee-target-$libraries-${2:?usage: tools/cargo locate <command>}"
+    ;;
+  download)
+    "$project/tools/check-dependencies"
+    exec "${confined[@]}" "${read_project[@]}" "${change_registry[@]}" "$image" cargo fetch --locked
+    ;;
+  update)
+    exec "${confined[@]}" "${read_project[@]}" "${change_registry[@]}" \
+      --volume "$project/Cargo.lock:/workspace/Cargo.lock" \
+      "$image" cargo "$@"
+    ;;
+  audit)
+    "${confined[@]}" --volume perigee-advisories:/advisories "$image" refresh-advisories
+    exec "${confined[@]}" --network none "${read_project[@]}" "${read_registry[@]}" \
+      --volume perigee-advisories:/advisories \
+      "$image" cargo-deny --frozen check --hide-inclusion-graph
+    ;;
+  *)
+    exec "${confined[@]}" --network none "${read_project[@]}" "${read_registry[@]}" \
+      --volume "$cache:/target" "${data[@]}" \
+      "$image" cargo --frozen "$@"
+    ;;
+esac

@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Starts an image of ours as a computer of its own, and connects a device to it.
+#
+#   tests/image/machine/run <image>
+set -euo pipefail
+folder="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+architecture="$(docker image inspect --format '{{.Architecture}}' "$1")"
+machine="$(docker buildx build --quiet --load --platform "linux/$architecture" --build-arg IMAGE="$1" "$folder")"
+"$folder/../../machine/boot" "$machine" 10

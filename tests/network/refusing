@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Stands in for the programs that change the network, and fails or hangs whenever a test wishes so.
+program="$(basename "$0")"
+# These only answer questions here, so there is no step to crash at.
+[[ "$program" == ip*tables ]] && unset CRASH
+# Kills the panel before or after the given step, and with it the hook that
+# called this program.
+crash() {
+  [[ "${CRASH:-}" == "$1 $step" ]] || return 0
+  kill -KILL "$(<"$CRASH_FOLDER/pid")" 0
+}
+if [[ -n "${CRASH:-}" ]]; then
+  echo "$program $*" >>"$CRASH_FOLDER/steps"
+  mapfile -t steps <"$CRASH_FOLDER/steps"
+  step=${#steps[@]}
+  crash before
+fi
+rules=""
+[[ "$program" == *-restore ]] && rules="$(cat)"
+for wish in /tmp/refuse/*; do
+  # Another test may take back its wish at any moment. An empty one would
+  # concern every command.
+  wanted="$(cat "$wish" 2>/dev/null)" || continue
+  if [[ -n "$wanted" && "$program $* $rules" == *"$wanted"* ]]; then
+    [[ "$wish" == *.trap && ! -e "${wish%.trap}.armed" ]] && continue
+    [[ "$wish" == *.slow ]] && exec sleep 60
+    [[ "$wish" == *.late ]] && { sleep 1; continue; }
+    [[ "$wish" == *.unknown ]] && { echo "Error: Unknown device type." >&2; crash after; exit 2; }
+    echo "refused by a test" >&2
+    exit 1
+  fi
+done
+PATH="${PATH#*/refusing:}"
+if [[ "$program" == *-restore ]]; then
+  "$program" "$@" <<<"$rules"
+elif [[ -n "${CRASH:-}" ]]; then
+  "$program" "$@"
+else
+  exec "$program" "$@"
+fi
+result=$?
+[[ -n "${CRASH:-}" ]] && crash after
+exit $result

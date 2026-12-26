@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Runs one test as if it were alone on its computer.
+if [[ -z "${ALONE:-}" ]]; then
+  log="$(mktemp --tmpdir=/run)"
+  # The only one that needs the network of the computer itself.
+  [[ "$1" == *own_network* ]] && network=() || network=(--net)
+  ALONE=1 unshare "${network[@]}" --mount --pid --fork --mount-proc "$0" "$1" >"$log" 2>&1
+  status=$?
+  if ((status != 0)); then
+    echo "machine: FAILED $1"
+    cat "$log"
+  fi
+  rm "$log"
+  # Another number would keep xargs from starting the others.
+  exit $((status != 0))
+fi
+mount -t tmpfs tmpfs /run
+cp --recursive /extra/refusing /run/refusing
+PROGRAM_COPY=/run/program
+cp "$PROGRAM" "$PROGRAM_COPY"
+if [[ "$PROTOCOL" == amneziawg ]]; then
+  # The tests ask `wg`, whatever the panel uses.
+  mount --bind /usr/bin/awg /usr/bin/wg
+fi
+mount -t sysfs sysfs /sys
+mount -t tmpfs tmpfs /tmp
+ip link set dev lo up
+echo 0 >/proc/sys/net/ipv6/conf/all/disable_ipv6
+echo 1 >/proc/sys/net/ipv4/conf/all/src_valid_mark
+PATH="/run/refusing:$PATH" "$PROGRAM_COPY" --include-ignored --exact "$1"

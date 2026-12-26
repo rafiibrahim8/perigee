@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Runs pnpm in a container, because building a package runs its code.
+#
+#   tools/web lock      chooses versions for pnpm-lock.yaml, runs no package
+#   tools/web download  checks the locked packages, then fetches them
+#   tools/web audit     looks for known security problems, runs no package
+#   tools/web build     writes the interface to web/dist
+#   tools/web tidy      formats the source code
+#   tools/web locate    prints the volume with the installed packages
+#   tools/web <script>  runs a script of web/package.json
+#
+# Only `lock`, `download` and `audit` have a network, and only `build` and `tidy` can write
+# to the project.
+set -euo pipefail
+
+project="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+command="${1:?usage: tools/web <command> [arguments]}"
+
+fingerprint() {
+  sha256sum | cut -c1-12
+}
+
+# Only the installation can write to this folder, so a tool that checks code
+# cannot change one that builds it. It is never shared between copies of the
+# project and does not outlive a change of packages.
+packages="$({ echo "$project"; cat "$project/web/pnpm-lock.yaml" 2>/dev/null || true; } | fingerprint)"
+modules="perigee-web-modules-$packages"
+
+image="perigee-web:$(fingerprint <"$project/tools/sandbox/web/Dockerfile")"
+docker image inspect "$image" >/dev/null 2>&1 ||
+  docker build --quiet --tag "$image" "$project/tools/sandbox/web" >/dev/null
+
+confined=(
+  docker run --rm --init
+  --user "$(id -u):$(id -g)"
+  --read-only --tmpfs /tmp:exec,mode=1777
+  --cap-drop ALL --security-opt no-new-privileges
+  --memory 4g --pids-limit 512
+)
+
+# Docker needs these folders to exist before it can mount something there.
+mkdir -p "$project/web/node_modules" "$project/web/dist"
+with_packages=(
+  --volume "$project:/workspace:ro"
+  --volume "$modules:/workspace/web/node_modules:ro"
+  --tmpfs /workspace/web/node_modules/.vite-temp:mode=1777
+)
+
+install() {
+  "${confined[@]}" --network none \
+    --volume "$project:/workspace:ro" \
+    --volume perigee-web-store:/store \
+    --volume "$modules:/modules" \
+    --volume "$modules:/workspace/web/node_modules" \
+    "$image" bash -euc '
+      mkdir -p /modules/.vite-temp
+      [[ -e /modules/.complete ]] && exit
+      pnpm install --offline --frozen-lockfile --reporter=append-only
+      touch /modules/.complete
+    ' >&2
+}
+
+case "$command" in
+  lock)
+    touch "$project/web/pnpm-lock.yaml"
+    exec "${confined[@]}" \
+      --volume "$project/web/package.json:/workspace/web/package.json:ro" \
+      --volume "$project/web/pnpm-workspace.yaml:/workspace/web/pnpm-workspace.yaml:ro" \
+      --volume "$project/web/pnpm-lock.yaml:/result" \
+      --tmpfs /workspace/web:mode=1777 --tmpfs /store:mode=1777 \
+      "$image" bash -euc '
+        [[ -s /result ]] && cp /result pnpm-lock.yaml
+        pnpm install --lockfile-only --no-frozen-lockfile "$@"
+        cat pnpm-lock.yaml >/result
+      ' lock "${@:2}"
+    ;;
+  download)
+    "$project/tools/check-packages"
+    "${confined[@]}" --volume "$project:/workspace:ro" --volume perigee-web-store:/store \
+      --tmpfs /workspace/web/node_modules:mode=1777 \
+      "$image" pnpm fetch --reporter=append-only
+    ;;
+  audit)
+    exec "${confined[@]}" \
+      --volume "$project/web/package.json:/workspace/web/package.json:ro" \
+      --volume "$project/web/pnpm-workspace.yaml:/workspace/web/pnpm-workspace.yaml:ro" \
+      --volume "$project/web/pnpm-lock.yaml:/workspace/web/pnpm-lock.yaml:ro" \
+      "$image" pnpm audit
+    ;;
+  locate)
+    install
+    echo "$modules"
+    ;;
+  build)
+    install
+    exec "${confined[@]}" --network none "${with_packages[@]}" \
+      --volume "$project/web/dist:/workspace/web/dist" \
+      "$image" pnpm run build
+    ;;
+  tidy)
+    install
+    exec "${confined[@]}" --network none "${with_packages[@]}" \
+      --volume "$project/web/src:/workspace/web/src" \
+      --volume "$project/web/tests:/workspace/web/tests" \
+      "$image" pnpm exec prettier --write --log-level warn src tests
+    ;;
+  *)
+    install
+    exec "${confined[@]}" --network none "${with_packages[@]}" "$image" pnpm run "$@"
+    ;;
+esac

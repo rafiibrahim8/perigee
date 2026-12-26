@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Tests the tunnel with the real kernel, in containers that have no network
+# except their own interfaces. Arguments go to the test program.
+set -euo pipefail
+project="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# These move all traffic, so each of them needs a network of its own.
+alone="default_routes::"
+# These need more rights than a container should have. See tests/network/machine.
+only_in_machine=(--skip devices:: --skip own_network)
+at_once=4
+
+built="$("$project/tools/cargo" test --package perigee-net --test linux --no-run 2>&1)" || { echo "$built" >&2; exit 1; }
+program="$(grep --only-matching '/target/debug/deps/linux-[0-9a-f]*' <<<"$built")"
+read -r _ results < <("$project/tools/cargo" locate test)
+image="$("$project/tests/network/image")"
+
+run="perigee-kernel-$$-$RANDOM"
+logs="$(mktemp --directory)"
+clean_up() {
+  docker ps --all --quiet --filter "name=^$run-" | xargs --no-run-if-empty docker rm --force >/dev/null
+  # They still write until their containers are gone.
+  wait
+  rm -r "$logs"
+}
+trap clean_up EXIT
+trap 'exit 143' INT TERM
+
+test_program() {
+  local name="$1"
+  shift
+  docker run --rm --init --name "$run-$name" --network none \
+    --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges \
+    --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.default.disable_ipv6=0 \
+    --sysctl net.ipv4.conf.all.src_valid_mark=1 \
+    --device /dev/net/tun --read-only --tmpfs /tmp --tmpfs /run --memory 1g --pids-limit 512 \
+    --volume "$results:/target:ro" \
+    --volume "$project/tests/network/refusing:/refusing/ip:ro" \
+    --volume "$project/tests/network/refusing:/refusing/wg:ro" \
+    --volume "$project/tests/network/refusing:/refusing/iptables-restore:ro" \
+    --volume "$project/tests/network/refusing:/refusing/ip6tables-restore:ro" \
+    --volume "$project/tests/network/refusing:/refusing/iptables:ro" \
+    --volume "$project/tests/network/refusing:/refusing/ip6tables:ro" \
+    --env PATH=/refusing:/usr/sbin:/usr/bin:/sbin:/bin \
+    "$image" "$program" --include-ignored "$@"
+}
+
+test_alone() {
+  local name="${1//:/-}"
+  test_program "$name" --exact "$1" >"$logs/$name" 2>&1 || touch "$logs/failed"
+  cat "$logs/$name"
+}
+
+all="$(test_program list --list)"
+grep --quiet "^$alone.*: test$" <<<"$all" || { echo "No test begins with $alone" >&2; exit 1; }
+tests="$(test_program list --list "$@" | sed --quiet "s/^\($alone.*\): test$/\1/p")"
+{ test_program together --skip "$alone" "${only_in_machine[@]}" "$@" || touch "$logs/failed"; } &
+for name in $tests; do
+  while (($(jobs -pr | wc -l) > at_once)); do wait -n || true; done
+  test_alone "$name" &
+done
+wait
+[[ ! -e "$logs/failed" ]]

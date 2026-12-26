@@ -1,0 +1,13 @@
+#!/bin/sh
+# Copies the license texts of the Go program in this folder and of every library
+# that is part of it.
+#
+#   collect-go-licenses <folder>
+set -eu
+go list -deps -f '{{with .Module}}{{.Path}} {{.Dir}}{{end}}' . | sort -u | while read -r module folder; do
+  mkdir -p "$1/$module"
+  cp "$folder"/LICENSE* "$1/$module/"
+done
+# Every Go program contains parts of Go itself.
+mkdir -p "$1/go"
+cp "$(go env GOROOT)/LICENSE" "$1/go/"

@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# The first and only program of the machine.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+# It did not exist when this program started.
+exec </dev/console >/dev/console 2>&1
+ln -s /proc/self/fd /dev/fd
+ln -s /proc/self/fd/0 /dev/stdin
+mount -t tmpfs tmpfs /tmp
+mount -t tmpfs tmpfs /run
+mkdir /run/lock
+modprobe tun
+echo "127.0.0.1 localhost" >/etc/hosts
+export PROGRAM=/extra/tests
+OLD=/usr/local/lib/old-iptables
+at_once=4
+
+# Runs every test in a network of its own.
+test_all() {
+  local title="$1"
+  "$PROGRAM" --list --include-ignored | sed --quiet 's/: test$//p' >/run/tests
+  [[ -s /run/tests ]] || return 1
+  echo "machine: $title, $(wc -l </run/tests) tests"
+  xargs --max-procs="$at_once" --max-args=1 /machine/test-alone </run/tests
+}
+
+# Runs the start script in a new network after a command, and prints which kind
+# of iptables the panel would get.
+chosen_after() {
+  unshare --net bash -c "$1; /extra/start 2>/dev/null"
+}
+
+test_start() {
+  printf '#!/bin/sh\niptables --version && ip6tables-restore --version\n' >/usr/local/bin/perigee
+  chmod +x /usr/local/bin/perigee
+  local new old hidden
+  new="$(chosen_after true)"
+  old="$(chosen_after 'iptables-legacy --table nat --list-rules >/dev/null')"
+  hidden="$(chosen_after 'mount --bind /bin/false /usr/sbin/xtables-nft-multi')"
+  umount /usr/sbin/xtables-nft-multi
+  echo "machine: chosen alone: ${new//$'\n'/, }; beside old rules: ${old//$'\n'/, }; without the new kind: ${hidden//$'\n'/, }"
+  [[ "$(grep --count nf_tables <<<"$new")" == 2 ]] &&
+    [[ "$(grep --count legacy <<<"$old")" == 2 && "$(grep --count legacy <<<"$hidden")" == 2 ]]
+}
+
+{
+  failed=0
+  test_start || failed=1
+  PATH="$OLD:$PATH" PROTOCOL=wireguard test_all "WireGuard with the old iptables" || failed=1
+  PROTOCOL=amneziawg test_all "AmneziaWG in the kernel" || failed=1
+  ((failed)) || echo "machine: everything passed"
+} 2>&1
+sync
+echo o >/proc/sysrq-trigger
+sleep 60

@@ -1,0 +1,167 @@
+#!/usr/bin/env -S python3 -I
+"""Asks two VPN panels the same questions and prints every difference.
+
+    tests/comparison/compare <image> <image>
+    tests/comparison/compare <image> development
+
+`development` is the result of `tools/cargo build`. It may only
+differ as described in accepted-differences. After a deliberate change, update
+that file with:
+
+    tests/comparison/compare <image> development --accept
+"""
+
+import difflib
+import json
+import re
+import sys
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from scenario import DEVICE_KEY, OTHER_DEVICE_KEY, play  # noqa: E402
+from servers import server_for  # noqa: E402
+
+CONNECTION_HEADERS = {"date", "connection", "keep-alive", "content-length", "transfer-encoding"}
+ACCEPTED = Path(__file__).resolve().parent / "accepted-differences"
+# wg-easy sends these with errors only, the port with every answer. The tests in
+# crates/server/tests/panel check them.
+PROTECTIVE_HEADERS = {
+    "cache-control",
+    "content-security-policy",
+    "cross-origin-resource-policy",
+    "referrer-policy",
+    "x-content-type-options",
+    "x-frame-options",
+}
+# The port also names each wrong field, for its own interface.
+ADDED_FIELD = "issues"
+SESSION_COOKIE = re.compile(r"((?:wg-easy|perigee)(?:-device)?=)[^;\s]{20,}")
+TIME = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?Z?")
+DRAWING = re.compile(r"<\?xml.*</svg>")
+KEY = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{43}=")
+CANONICAL_KEY = re.compile(r"[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=")
+KNOWN_KEYS = {"A" * 43 + "=", DEVICE_KEY, OTHER_DEVICE_KEY}
+RANDOM_VALUES = {
+    "two-factor secret": re.compile(r'(?<=secret=)[A-Z2-7]{16,}|(?<="key": ")[A-Z2-7]{16,}'),
+    "one-time token": re.compile(r'(?<="oneTimeLink": ")[^"]+'),
+    "magic header": re.compile(r'(?<="h[1-4]": ")\d+'),
+}
+
+
+class Masker:
+    """Replaces random values by numbered names, so equal values stay equal."""
+
+    def __init__(self):
+        self.names = {}
+        self.counts = Counter()
+
+    def mask(self, text, asked_at):
+        text = SESSION_COOKIE.sub(r"\1<session>", text)
+        text = TIME.sub(lambda match: self._relative_time(match.group(), asked_at), text)
+        text = DRAWING.sub("<drawing>", text)
+        text = KEY.sub(lambda match: self._key(match.group()), text)
+        for kind, pattern in RANDOM_VALUES.items():
+            text = pattern.sub(lambda match, kind=kind: self._random(kind, match.group()), text)
+        return text
+
+    def _key(self, value):
+        if value in KNOWN_KEYS:
+            return value
+        return self._name("key" if CANONICAL_KEY.fullmatch(value) else "malformed key", value)
+
+    def _random(self, kind, value):
+        is_number = value.isdigit()
+        return self._name(kind if is_number else f"{kind} of {len(value)} characters", value)
+
+    def _name(self, kind, value):
+        if value not in self.names:
+            self.counts[kind] += 1
+            self.names[value] = f"<{kind} {self.counts[kind]}>"
+        return self.names[value]
+
+    @staticmethod
+    def _relative_time(text, asked_at):
+        """Keeps the format and the distance, but not the seconds in between."""
+        seconds = (datetime.fromisoformat(text).replace(tzinfo=UTC) - asked_at).total_seconds()
+        if abs(seconds) > timedelta(days=1).total_seconds():
+            return text
+        minutes = 0 if -90 < seconds < 30 else round((seconds + 20) / 60)
+        return f"<{minutes:+} minutes, {re.sub('[0-9]', '0', text)}>"
+
+
+def describe(answer, ignored_headers):
+    if "output" in answer:
+        return f"exit code {answer['exit code']}\n{answer['output']}"
+    headers = sorted(
+        f"{name.lower()}: {value}"
+        for name, value in answer["headers"]
+        if name.lower() not in ignored_headers
+    )
+    return "\n".join([str(answer["status"]), *headers, "", readable(answer["body"])])
+
+
+def readable(body):
+    try:
+        contents = json.loads(body)
+    except ValueError:
+        return body
+    if isinstance(contents, dict):
+        contents.pop(ADDED_FIELD, None)
+    return json.dumps(contents, indent=1, ensure_ascii=False, sort_keys=True)
+
+
+def parse(answer):
+    return json.loads(answer["body"])
+
+
+def record(image, ignored_headers):
+    with server_for(image) as server:
+        answers = play(server, parse)
+    masker = Masker()
+    masked = {
+        name: masker.mask(describe(answer, ignored_headers), answer["time"]).splitlines()
+        for name, answer in answers.items()
+    }
+    return masked, set(masker.names)
+
+
+def differences(first, second):
+    for name in first:
+        lines = list(difflib.unified_diff(first[name], second[name], lineterm="", n=1))
+        if lines:
+            yield name, lines[2:]
+
+
+def main():
+    images = [argument for argument in sys.argv[1:] if argument != "--accept"]
+    if len(images) != 2:
+        sys.exit(__doc__)
+    ignored_headers = CONNECTION_HEADERS
+    if "development" in images:
+        ignored_headers = CONNECTION_HEADERS | PROTECTIVE_HEADERS
+    with ThreadPoolExecutor(2) as pool:
+        recordings = pool.map(record, images, [ignored_headers] * 2)
+        (first, first_random), (second, second_random) = recordings
+    found = list(differences(first, second))
+    if repeated := first_random & second_random:
+        found.append(("random values", [f"{len(repeated)} are the same on both servers"]))
+    report = "\n".join("\n".join([f"## {name}", *lines, ""]) for name, lines in found)
+    accepted = ACCEPTED.read_text() if "development" in images and ACCEPTED.exists() else ""
+    if "development" in images and "--accept" in sys.argv:
+        ACCEPTED.write_text(report)
+        accepted = report
+    if report == accepted:
+        print(f"{len(first)} answers compared, {len(found)} differ, all of them accepted")
+        return 0
+    print(*difflib.unified_diff(accepted.splitlines(), report.splitlines(), "accepted", "found", lineterm=""), sep="\n")
+    print(f"{len(first)} answers compared, {len(found)} differ, not all of them accepted")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

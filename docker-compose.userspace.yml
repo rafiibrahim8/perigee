@@ -1,0 +1,11 @@
+# For computers whose kernel does not support WireGuard. A program carries the
+# traffic instead, which is slower:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.userspace.yml up -d
+services:
+  perigee:
+    image: perigee-user:0.1.0
+    build:
+      target: userspace
+    devices:
+      - /dev/net/tun

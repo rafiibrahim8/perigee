@@ -1,0 +1,16 @@
+# No package may run code while it is installed, and none is used before others
+# had two weeks to notice that something is wrong with it.
+ignoreScripts: true
+minimumReleaseAge: 20160
+minimumReleaseAgeStrict: true
+trustPolicy: no-downgrade
+blockExoticSubdeps: true
+autoInstallPeers: false
+strictPeerDependencies: true
+engineStrict: true
+savePrefix: ''
+storeDir: /store
+# Kept from the download, so the same checks also work without a network.
+cacheDir: /store/cache
+verifyDepsBeforeRun: false
+updateNotifier: false

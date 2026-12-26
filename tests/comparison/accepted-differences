@@ -1,0 +1,169 @@
+## information
+@@ -4,3 +4,3 @@
+ {
+- "currentRelease": "v15.5.0",
++ "currentRelease": "v0.1.0",
+  "firewallEnabled": false,
+@@ -10,3 +10,3 @@
+   "changelog": "",
+-  "version": "v15.5.0"
++  "version": "v0.1.0"
+  },
+
+## session without login
+@@ -2,3 +2,2 @@
+ content-type: application/json
+-set-cookie: wg-easy=<session>; Path=/; HttpOnly; SameSite=Lax
+ 
+
+## login
+@@ -2,3 +2,5 @@
+ content-type: application/json
+-set-cookie: wg-easy=<session>; Path=/; HttpOnly; SameSite=Lax
++set-cookie: perigee-device=<session>; Max-Age=15552000; Path=/; HttpOnly; SameSite=Lax
++set-cookie: perigee-login=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax
++set-cookie: perigee=<session>; Path=/; HttpOnly; SameSite=Lax
+ 
+
+## list ?pageSize=0
+@@ -5,3 +5,3 @@
+  "error": true,
+- "message": "Too small: expected number to be >=1",
++ "message": "pageSize must be at least 1",
+  "statusCode": 400,
+
+## list ?sort=sideways
+@@ -5,3 +5,3 @@
+  "error": true,
+- "message": "Invalid option: expected one of \"asc\"|\"desc\"",
++ "message": "sort must be a valid string",
+  "statusCode": 400,
+
+## qr code without key
+@@ -5,3 +5,3 @@
+  "error": true,
+- "message": "This client keeps its private key on the device. Download the configuration template from wg-easy.",
++ "message": "This client keeps its private key on the device. Download the configuration template from Perigee.",
+  "statusCode": 409,
+
+## update mtu to 1300.5
+@@ -5,3 +5,3 @@
+  "error": true,
+- "message": "mtu is required",
++ "message": "mtu must be a valid number",
+  "statusCode": 400,
+
+## update ipv4Address to '192.0.2.1'
+@@ -1,2 +1,2 @@
+-500
++422
+ content-type: application/json
+@@ -5,5 +5,5 @@
+  "error": true,
+- "message": "Server Error",
+- "statusCode": 500,
+- "statusMessage": "Server Error",
++ "message": "IPv4 address is not within the CIDR range",
++ "statusCode": 422,
++ "statusMessage": "IPv4 address is not within the CIDR range",
+  "url": "http://panel.example.test/api/client/1"
+
+## update ipv6Address to 'nope'
+@@ -5,3 +5,3 @@
+  "error": true,
+- "message": "Invalid input",
++ "message": "IPv6 Address",
+  "statusCode": 400,
+
+## generateOneTimeLink
+@@ -4,2 +4,4 @@
+ {
++ "expiresAt": "<+5 minutes, 0000-00-00T00:00:00.000Z>",
++ "oneTimeLink": "<one-time token of 16 characters 1>",
+  "success": true
+
+## list with link
+@@ -39,3 +39,3 @@
+     "id": 1,
+-    "oneTimeLink": "<one-time token of 8 characters 1>",
++    "oneTimeLink": "<one-time token of 16 characters 1>",
+     "updatedAt": "<+0 minutes, 0000-00-00 00:00:00>"
+
+## bulk without clients
+@@ -5,3 +5,3 @@
+  "error": true,
+- "message": "Too small: expected array to have >=1 items",
++ "message": "clientIds must be at least 1",
+  "statusCode": 400,
+
+## list after delete
+@@ -39,3 +39,3 @@
+     "id": 1,
+-    "oneTimeLink": "<one-time token of 8 characters 1>",
++    "oneTimeLink": "<one-time token of 16 characters 1>",
+     "updatedAt": "<+0 minutes, 0000-00-00 00:00:00>"
+
+## general
+@@ -7,3 +7,3 @@
+  "metricsPrometheus": false,
+- "sessionTimeout": 3600
++ "sessionTimeout": 604800
+ }
+
+## hooks
+@@ -6,2 +6,3 @@
+  "id": "wg0",
++ "locked": false,
+  "postDown": "iptables -t nat -D POSTROUTING -s {{ipv4Cidr}} -o {{device}} -j MASQUERADE; iptables -D INPUT -p udp -m udp --dport {{port}} -j ACCEPT; iptables -D FORWARD -i {{interface}} -j ACCEPT; iptables -D FORWARD -o {{interface}} -j ACCEPT; ip6tables -t nat -D POSTROUTING -s {{ipv6Cidr}} -o {{device}} -j MASQUERADE; ip6tables -D INPUT -p udp -m udp --dport {{port}} -j ACCEPT; ip6tables -D FORWARD -i {{interface}} -j ACCEPT; ip6tables -D FORWARD -o {{interface}} -j ACCEPT;",
+
+## list after moving
+@@ -39,3 +39,3 @@
+     "id": 1,
+-    "oneTimeLink": "<one-time token of 8 characters 1>",
++    "oneTimeLink": "<one-time token of 16 characters 1>",
+     "updatedAt": "<+0 minutes, 0000-00-00 00:00:00>"
+
+## change password wrongly
+@@ -1,2 +1,2 @@
+-500
++400
+ content-type: application/json
+@@ -5,5 +5,5 @@
+  "error": true,
+- "message": "Server Error",
+- "statusCode": 500,
+- "statusMessage": "Server Error",
++ "message": "Invalid password",
++ "statusCode": 400,
++ "statusMessage": "Invalid password",
+  "url": "http://panel.example.test/api/me/password"
+
+## start two-factor setup
+@@ -5,5 +5,6 @@
+  "key": "<two-factor secret of 32 characters 1>",
++ "qrCode": "<drawing>",
+  "success": true,
+  "type": "setup",
+- "uri": "otpauth://totp/wg-easy:comparison-admin?issuer=wg-easy&secret=<two-factor secret of 32 characters 1>&algorithm=SHA1&digits=6&period=30"
++ "uri": "otpauth://totp/Perigee:comparison-admin?issuer=Perigee&secret=<two-factor secret of 32 characters 1>&algorithm=SHA1&digits=6&period=30"
+ }
+
+## finish with malformed code
+@@ -5,3 +5,3 @@
+  "error": true,
+- "message": "TOTP Code must be at least 6 Character; TOTP Code",
++ "message": "TOTP Code must be at least 6 Character",
+  "statusCode": 400,
+
+## logout
+@@ -2,3 +2,3 @@
+ content-type: application/json
+-set-cookie: wg-easy=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax
++set-cookie: perigee=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax
+ 
+
+## session after logout
+@@ -2,3 +2,2 @@
+ content-type: application/json
+-set-cookie: wg-easy=<session>; Path=/; HttpOnly; SameSite=Lax
+ 

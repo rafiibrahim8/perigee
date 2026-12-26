@@ -1,0 +1,419 @@
+#!/usr/bin/env -S python3 -I
+"""Connects devices to a panel and checks who can reach what. Everything runs in
+containers on a network of their own, without the internet.
+
+    tests/network/traffic [--driver] [--amnezia] [<image>]
+
+Without an image, this tests the result of `tools/cargo build`, including what
+only this port does. With `--driver`, the server has no help from the kernel.
+For an image of this port, that only works with the userspace one.
+"""
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "comparison"))
+
+from servers import PASSWORD, PROJECT, USERNAME, PanelServer, docker, output_of, server_for  # noqa: E402
+
+IPV4_GATEWAY = "10.8.0.1"
+IPV6_GATEWAY = "fdcc:ad94:bacf:61a4::cafe:1"
+TUNNEL = ["10.8.0.0/24", "fdcc:ad94:bacf:61a4::cafe:0/112"]
+INDEX = "/sys/class/net/wg0/ifindex"
+SITE = "192.168.77.0/24"
+# Only reachable through the default route of the server, or of a device.
+FAR_AWAY = "203.0.113.9"
+INTERNET = "198.51.100.1"
+# Linux then refuses packets that come from an unexpected side.
+STRICT = ["net.ipv4.conf.all.rp_filter=1", "net.ipv4.conf.default.rp_filter=1"]
+# The panel looks for expired clients once a minute.
+SECONDS_UNTIL_EXPIRED = 75
+AMNEZIA = {"EXPERIMENTAL_AWG": "true", "OVERRIDE_AUTO_AWG": "awg"}
+END_DRIVER = """for process in /proc/[0-9]*; do
+  case "$(tr '\\0' ' ' <"$process/cmdline")" in
+    wireguard-go* | amneziawg-go*) kill -KILL "${process#/proc/}" ;;
+  esac
+done"""
+UPDATE_ONLY = {"id", "createdAt", "updatedAt"}
+
+
+class Device:
+    """Another computer, next to the panel but with nothing except its tunnel."""
+
+    def __init__(self, server, name):
+        self.server = server
+        self.name = f"{server.name}-{name}"
+        options = ["--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW", "--init"]
+        options += ["--read-only", "--tmpfs", "/etc/wireguard:mode=0700", "--tmpfs", "/run"]
+        options += ["--device", "/dev/net/tun"]
+        options += ["--sysctl", "net.ipv6.conf.all.disable_ipv6=0"]
+        image = output_of(PROJECT / "tests/network/image")
+        docker("run", "--detach", "--name", self.name, "--network", server.name, *options, image, "sleep", "infinity")
+        self.address = docker(
+            "inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", self.name
+        ).strip()
+
+    def connect(self, configuration, reachable):
+        lines = [line for line in configuration.splitlines() if not line.startswith("DNS")]
+        text = "\n".join(lines) + "\n"
+        text = re.sub(r"Endpoint = .*:", f"Endpoint = {self.server.address}:", text)
+        text = re.sub(r"AllowedIPs = .*", f"AllowedIPs = {', '.join(reachable)}", text)
+        write = ["docker", "exec", "--interactive", self.name, "sh", "-c", "umask 077; cat > /etc/wireguard/wg0.conf"]
+        subprocess.run(write, input=text, text=True, check=True)
+        quick = f"{self.server.program}-quick"
+        self.run(quick, "down", "wg0")
+        started = self.run(quick, "up", "wg0")
+        assert started.returncode == 0, started.stderr
+
+    def run(self, *command):
+        return subprocess.run(["docker", "exec", self.name, *command], capture_output=True, text=True, check=False)
+
+    def reaches(self, address):
+        return self.run("ping", "-c", "1", "-W", "1", address).returncode == 0
+
+    def connects(self, address, port):
+        return self.run("timeout", "2", "bash", "-c", f"</dev/tcp/{address}/{port}").returncode == 0
+
+
+class Panel:
+    def __init__(self, server):
+        self.server = server
+        self.ask("POST", "/api/auth/password", {"username": USERNAME, "password": PASSWORD, "remember": False})
+
+    def ask(self, method, path, body=None):
+        answer = self.server.request(method, path, body)
+        assert answer["status"] == 200, f"{method} {path}: {answer}"
+        return answer["body"]
+
+    def create(self, name, expires_at=None):
+        self.ask("POST", "/api/client", {"name": name, "expiresAt": expires_at})
+        clients = self.clients()
+        return next(client for client in clients if client["name"] == name)
+
+    def clients(self):
+        answer = json.loads(self.ask("GET", "/api/client"))
+        # Release 15.5.0 sends nothing but the list.
+        return answer if isinstance(answer, list) else answer["clients"]
+
+    def configuration(self, client):
+        return self.ask("GET", f"/api/client/{client['id']}/configuration")
+
+    def status(self, client):
+        clients = self.clients()
+        return next(entry for entry in clients if entry["id"] == client["id"])
+
+    def update(self, client, **changes):
+        answer = self.try_to_update(client, **changes)
+        assert answer["status"] == 200, answer
+
+    def try_to_update(self, client, **changes):
+        saved = json.loads(self.ask("GET", f"/api/client/{client['id']}"))
+        saved = {name: value for name, value in saved.items() if name not in UPDATE_ONLY}
+        return self.server.request("POST", f"/api/client/{client['id']}", saved | changes)
+
+
+def wait_until(condition, seconds=15):
+    """Looks at least once, also if the time is over already."""
+    deadline = time.monotonic() + seconds
+    while not condition():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.2)
+    return True
+
+
+def passed(name):
+    print(f"passed  {name}", flush=True)
+
+
+def check(server, devices):
+    panel = Panel(server)
+    laptop, phone, guest, outside = devices
+    soon = datetime.now(UTC) + timedelta(seconds=10)
+    clients = {
+        laptop: panel.create("Laptop"),
+        phone: panel.create("Phone"),
+        guest: panel.create("Guest"),
+    }
+    panel.update(clients[guest], expiresAt=soon.strftime("%Y-%m-%dT%H:%M:%S.000Z"))
+    for device, client in clients.items():
+        device.connect(panel.configuration(client), [*TUNNEL, f"{outside.address}/32"])
+    addresses = {device: client["ipv4Address"] for device, client in clients.items()}
+
+    for device in clients:
+        assert wait_until(lambda device=device: device.reaches(IPV4_GATEWAY)), "no IPv4"
+        assert device.reaches(IPV6_GATEWAY), "no IPv6"
+    guest_connected = time.monotonic()
+    passed("devices reach the server over IPv4 and IPv6")
+
+    assert laptop.reaches(addresses[phone]) and phone.reaches(addresses[laptop])
+    assert laptop.reaches(clients[phone]["ipv6Address"])
+    passed("devices reach each other")
+
+    assert laptop.reaches(outside.address)
+    passed("devices reach other computers through the server")
+
+    status = panel.status(clients[laptop])
+    assert status["latestHandshakeAt"] and status["transferRx"] > 0 and status["transferTx"] > 0, status
+    assert status["endpoint"].startswith(laptop.address), status
+    passed("the panel shows who is connected")
+
+    watch = ["docker", "exec", phone.name, "ping", "-i", "0.1", IPV4_GATEWAY]
+    watching = subprocess.Popen(watch, stdout=subprocess.PIPE, text=True)
+    time.sleep(1)
+    panel.ask("POST", f"/api/client/{clients[laptop]['id']}/disable")
+    assert not laptop.reaches(IPV4_GATEWAY) and not laptop.reaches(outside.address)
+    assert not phone.reaches(addresses[laptop])
+    passed("a disabled device is cut off at once")
+    panel.ask("POST", f"/api/client/{clients[laptop]['id']}/enable")
+    assert wait_until(lambda: laptop.reaches(IPV4_GATEWAY))
+    passed("an enabled device comes back")
+    newcomer = panel.create("Newcomer")
+    panel.ask("DELETE", f"/api/client/{newcomer['id']}")
+    time.sleep(1)
+    docker("exec", phone.name, "pkill", "-INT", "ping")
+    output, _ = watching.communicate(timeout=30)
+    answered = [int(number) for number in re.findall(r"icmp_seq=(\d+) ttl", output)]
+    assert len(answered) > 20 and answered == list(range(1, len(answered) + 1)), output
+    passed("other devices lose no packet meanwhile, or while a client is added and removed")
+
+    check_site(panel, laptop, phone, clients)
+    check_default_route(panel, laptop, phone, clients)
+
+    old = panel.configuration(clients[laptop])
+    panel.ask("POST", f"/api/client/{clients[laptop]['id']}/rotateKeyPair")
+    assert not laptop.reaches(IPV4_GATEWAY)
+    laptop.connect(panel.configuration(clients[laptop]), TUNNEL)
+    assert wait_until(lambda: laptop.reaches(IPV4_GATEWAY))
+    laptop.connect(old, TUNNEL)
+    assert not wait_until(lambda: laptop.reaches(IPV4_GATEWAY), 3)
+    laptop.connect(panel.configuration(clients[laptop]), TUNNEL)
+    passed("an old key stops working")
+
+    remaining = SECONDS_UNTIL_EXPIRED - (time.monotonic() - guest_connected)
+    assert wait_until(lambda: not guest.reaches(IPV4_GATEWAY), remaining), "still connected"
+    remaining = SECONDS_UNTIL_EXPIRED - (time.monotonic() - guest_connected)
+    assert wait_until(lambda: not panel.status(clients[guest])["enabled"], remaining), "still enabled"
+    assert phone.reaches(IPV4_GATEWAY)
+    passed("access ends when it expires")
+
+    panel.ask("POST", "/api/admin/interface/restart")
+    # A device only notices after a while that the server forgot it.
+    assert wait_until(lambda: phone.reaches(IPV4_GATEWAY) and laptop.reaches(IPV4_GATEWAY), 30)
+    passed("devices come back after a restart of the tunnel")
+
+    panel.ask("DELETE", f"/api/client/{clients[laptop]['id']}")
+    assert not laptop.reaches(IPV4_GATEWAY)
+    passed("a deleted device is cut off at once")
+
+    check_firewall(panel, phone, clients[phone], outside)
+    docker("kill", server.name)
+    docker("start", server.name)
+    assert wait_until(server._is_ready, 60), "the panel did not come back"
+    assert wait_until(lambda: phone.reaches(IPV4_GATEWAY), 60)
+    passed("devices come back after the panel was killed")
+
+    if server.has_driver:
+        interface = server.run("cat", INDEX)["output"]
+        docker("exec", server.name, "sh", "-c", END_DRIVER)
+        has_new_interface = lambda: server._is_ready() and server.run("cat", INDEX)["output"] != interface  # noqa: E731
+        assert wait_until(has_new_interface, SECONDS_UNTIL_EXPIRED), "no new driver"
+        phone.connect(panel.configuration(clients[phone]), TUNNEL)
+        assert wait_until(lambda: phone.reaches(IPV4_GATEWAY), 30)
+        passed("a driver that ended is replaced")
+
+    if isinstance(server, PanelServer):
+        check_second_start(server)
+        check_during_a_slow_hook(panel, phone, clients[phone])
+    docker("stop", "--time", "20", server.name)
+    state = docker("inspect", "--format", "{{.State.ExitCode}}", server.name).strip()
+    assert state == "0", f"exit code {state}"
+    passed("the panel ends by itself when asked")
+
+
+def check_site(panel, laptop, phone, clients):
+    """A network behind a device."""
+    server, host = panel.server, SITE.replace("0/24", "1")
+    phone.run("ip", "address", "add", f"{host}/32", "dev", "lo")
+    laptop.connect(panel.configuration(clients[laptop]), [*TUNNEL, SITE])
+    assert wait_until(lambda: laptop.reaches(IPV4_GATEWAY)) and not laptop.reaches(host)
+    panel.update(clients[phone], serverAllowedIps=[SITE])
+    assert laptop.reaches(host)
+    passed("devices reach a network behind another device")
+    panel.update(clients[phone], serverAllowedIps=[])
+    assert not laptop.reaches(host)
+    assert SITE not in server.run("ip", "route")["output"]
+    passed("a network that was removed is not reachable any more")
+
+    make_route = ["ip", "route", "add", SITE, "dev", "eth0"]
+    subprocess.run(["docker", "exec", server.name, *make_route], check=True)
+    answer = panel.try_to_update(clients[phone], serverAllowedIps=[SITE])
+    message = f"Settings saved. Could not install {SITE} on wg0 in table 254."
+    assert answer["status"] == 409 and message in answer["body"], answer
+    assert "eth0" in server.run("ip", "route", "show", SITE)["output"]
+    subprocess.run(["docker", "exec", server.name, "ip", "route", "delete", SITE], check=True)
+    panel.update(clients[phone], serverAllowedIps=[SITE])
+    assert laptop.reaches(host)
+    passed("a route of someone else stays and is reported")
+    panel.update(clients[phone], serverAllowedIps=[])
+    laptop.connect(panel.configuration(clients[laptop]), TUNNEL)
+
+
+def check_default_route(panel, laptop, phone, clients):
+    """All traffic leaves through the phone, and the laptop is far away."""
+    server = panel.server
+    subnet = json.loads(server.run("ip", "-j", "route", "show", "dev", "eth0", "scope", "link")["output"])[0]["dst"]
+    docker("exec", server.name, "ip", "route", "add", "default", "via", laptop.address)
+    phone.run("ip", "address", "add", f"{INTERNET}/32", "dev", "lo")
+    laptop.run("ip", "address", "add", f"{FAR_AWAY}/32", "dev", "eth0")
+    laptop.run("ip", "route", "replace", subnet, "dev", "eth0", "src", FAR_AWAY)
+
+    before = server.run("ip", "rule")["output"]
+    panel.update(clients[phone], serverAllowedIps=["0.0.0.0/0"])
+    assert "dev wg0" in server.run("ip", "route", "get", INTERNET)["output"]
+    # The new tunnel does not know where the phone is until it says something.
+    assert wait_until(lambda: phone.reaches(IPV4_GATEWAY), 30)
+    # A new connection, so the server has to accept someone it does not know.
+    laptop.connect(panel.configuration(clients[laptop]), [*TUNNEL, f"{INTERNET}/32"])
+    assert wait_until(lambda: laptop.reaches(IPV4_GATEWAY), 30), server.run(server.program, "show")["output"]
+    assert wait_until(lambda: laptop.reaches(INTERNET), 30)
+    assert panel.status(clients[laptop])["endpoint"].startswith(FAR_AWAY)
+    passed("all traffic can leave through a device")
+
+    panel.update(clients[phone], serverAllowedIps=[])
+    assert server.run("ip", "rule")["output"] == before
+    assert wait_until(lambda: laptop.reaches(IPV4_GATEWAY), 30) and not laptop.reaches(INTERNET)
+    passed("all traffic returns to its old way")
+
+    docker("exec", server.name, "ip", "route", "delete", "default")
+    laptop.run("ip", "address", "delete", f"{FAR_AWAY}/32", "dev", "eth0")
+    laptop.run("ip", "route", "replace", subnet, "dev", "eth0", "src", laptop.address)
+    laptop.connect(panel.configuration(clients[laptop]), TUNNEL)
+    assert wait_until(lambda: laptop.reaches(IPV4_GATEWAY) and phone.reaches(IPV4_GATEWAY), 30)
+
+
+def check_firewall(panel, phone, client, outside):
+    laptop = panel.create("Second laptop")
+    phone.connect(panel.configuration(client), [*TUNNEL, f"{outside.address}/32"])
+    assert wait_until(lambda: phone.reaches(outside.address))
+    interface = json.loads(panel.ask("GET", "/api/admin/interface"))
+
+    def filter_clients(is_on):
+        panel.ask("POST", "/api/admin/interface", interface | {"firewallEnabled": is_on})
+
+    watch = ["docker", "exec", phone.name, "ping", "-i", "0.05", "-c", "150", "-W", "1", IPV4_GATEWAY]
+    watching = subprocess.Popen(watch, stdout=subprocess.PIPE, text=True)
+    time.sleep(1)
+    filter_clients(True)
+    panel.update(laptop, firewallIps=["10.8.0.1"])
+    panel.update(laptop, firewallIps=["10.8.0.1:80"])
+    output, _ = watching.communicate(timeout=30)
+    if isinstance(panel.server, PanelServer):
+        assert "150 received" in output, output
+        passed("changing the rules of one device costs others no packet")
+
+    assert phone.reaches(outside.address) and phone.reaches(IPV6_GATEWAY)
+    panel.update(client, firewallIps=[f"{outside.address}/32"])
+    assert phone.reaches(outside.address)
+    assert not phone.reaches(IPV4_GATEWAY) and not phone.reaches(IPV6_GATEWAY)
+    passed("a device only reaches what its rules permit")
+
+    panel.update(client, firewallIps=[f"{IPV4_GATEWAY}:51821/tcp"])
+    assert phone.connects(IPV4_GATEWAY, 51821) and not phone.reaches(IPV4_GATEWAY)
+    panel.update(client, firewallIps=[f"{IPV4_GATEWAY}:51821/udp"])
+    assert not phone.connects(IPV4_GATEWAY, 51821)
+    passed("a rule for one port and protocol permits nothing else")
+
+    panel.ask("POST", "/api/admin/interface/restart")
+    assert wait_until(lambda: panel.status(client)["latestHandshakeAt"], 30)
+    assert not phone.reaches(outside.address) and not phone.connects(IPV4_GATEWAY, 51821)
+    passed("the rules survive a restart of the tunnel")
+
+    filter_clients(False)
+    assert phone.reaches(outside.address) and phone.reaches(IPV4_GATEWAY)
+    passed("without the firewall, everything is permitted again")
+    panel.update(client, firewallIps=None)
+
+
+def check_second_start(server):
+    """A second panel must not take the tunnel for a leftover."""
+    interface = server.run("cat", INDEX)["output"]
+    # Another name would change the database if it got that far.
+    second = server.run("env", "WG_INTERFACE=wg7", server.executable)
+    assert second["exit code"] != 0 and "Another panel" in second["output"], second
+    assert server.run("cat", INDEX)["output"] == interface
+    assert json.loads(Panel(server).ask("GET", "/api/admin/interface"))["name"] == "wg0"
+    passed("a second start leaves the running tunnel alone")
+
+
+def check_during_a_slow_hook(panel, phone, client):
+    """wg-easy lets everyone wait until the hook is done."""
+    hooks = json.loads(panel.ask("GET", "/api/admin/hooks"))
+    hooks = {name: hooks[name] for name in ("preUp", "postUp", "preDown", "postDown")}
+    panel.ask("POST", "/api/admin/hooks", hooks | {"postUp": hooks["postUp"] + "\nsleep 60"})
+    with ThreadPoolExecutor(2) as pool:
+        restart = pool.submit(panel.ask, "POST", "/api/admin/interface/restart")
+        # Reconnecting makes the device try at once.
+        time.sleep(1)
+        phone.connect(panel.configuration(client), TUNNEL)
+        assert wait_until(lambda: phone.reaches(IPV4_GATEWAY))
+        pool.submit(panel.ask, "POST", f"/api/client/{client['id']}/disable")
+        assert wait_until(lambda: not phone.reaches(IPV4_GATEWAY), 5)
+        assert not restart.done(), "the hook already ended"
+        passed("a device is cut off even while a hook runs")
+        docker("stop", "--time", "20", panel.server.name)
+    passed("the panel ends without waiting for a start hook")
+
+
+def main():
+    arguments = argparse.ArgumentParser()
+    arguments.add_argument("--driver", action="store_true")
+    arguments.add_argument("--amnezia", action="store_true")
+    arguments.add_argument("image", nargs="?", default="development")
+    choice = arguments.parse_args()
+    options = {"settings": STRICT}
+    if choice.amnezia:
+        options["environment"] = AMNEZIA
+    if choice.driver:
+        options["environment"] = options.get("environment", {}) | {"TUNNEL_DRIVER": "userspace"}
+        options["mounts"] = [(PROJECT / "tests/network/without-kernel", "/usr/local/bin/ip")]
+    # The data has to survive when the panel is killed.
+    volume = f"perigee-traffic-{uuid.uuid4().hex[:12]}"
+    docker("volume", "create", volume)
+    try:
+        server = server_for(choice.image, volume, **options)
+        server.program = "awg" if choice.amnezia else "wg"
+        server.has_driver = choice.driver
+        with server:
+            check_with_devices(server)
+    finally:
+        docker("volume", "rm", volume)
+
+
+def check_with_devices(server):
+    names = ["laptop", "phone", "guest", "outside"]
+    devices = []
+    try:
+        with ThreadPoolExecutor(len(names)) as pool:
+            for device in pool.map(lambda name: Device(server, name), names):
+                devices.append(device)
+        check(server, devices)
+    except BaseException:
+        print(server.logs(), file=sys.stderr)
+        raise
+    finally:
+        for name in names:
+            docker("rm", "--force", "--volumes", f"{server.name}-{name}", check=False)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,142 @@
+/* One set of names, six looks. Everything else only uses these names. */
+[data-design='orbit'] {
+  --font: 'Red Hat Display';
+  --text-size: 16px;
+  --strong: 800;
+  --medium: 700;
+  --regular: 500;
+  --corner: 8px;
+  --button-corner: 8px;
+  --panel-corner: 12px;
+  --tight: -0.02em;
+}
+[data-design='ledger'] {
+  --font: Geist;
+  --text-size: 14px;
+  --strong: 600;
+  --medium: 500;
+  --regular: 400;
+  --corner: 7px;
+  --button-corner: 7px;
+  --panel-corner: 10px;
+  --tight: -0.01em;
+}
+[data-design='tide'] {
+  --font: 'Familjen Grotesk';
+  --text-size: 16px;
+  --strong: 600;
+  --medium: 700;
+  --regular: 400;
+  --corner: 8px;
+  --button-corner: 8px;
+  --panel-corner: 8px;
+  --tight: -0.025em;
+}
+[data-design='orbit'][data-theme='dark'] {
+  --bg: #1a1433;
+  --panel: #241c47;
+  --raise: #1a1433;
+  --text: #f4f1ff;
+  --dim: #bdb5df;
+  --line: #3d3266;
+  --field: #8478b5;
+  --accent: #ffb38a;
+  --on-accent: #2a1230;
+  --link: #ffb38a;
+  --soft: #3a2f69;
+  --danger: #ff9d94;
+  --danger-bg: #b3261e;
+  --note: #4a3222;
+  --on-note: #ffe3d1;
+}
+[data-design='orbit'][data-theme='light'] {
+  --bg: #ede8fd;
+  --panel: #fff;
+  --raise: #fff;
+  --text: #1a1433;
+  --dim: #554c7a;
+  --line: #d9d0f3;
+  --field: #8175a8;
+  --accent: #ffb38a;
+  --on-accent: #2a1230;
+  --link: #4b37a6;
+  --soft: #e2dbfa;
+  --danger: #b3261e;
+  --danger-bg: #b3261e;
+  --note: #ffe3d1;
+  --on-note: #4a2413;
+}
+[data-design='ledger'][data-theme='light'] {
+  --bg: #e8edf2;
+  --panel: #fff;
+  --raise: #fff;
+  --text: #0e2230;
+  --dim: #4a6072;
+  --line: #d5dee5;
+  --field: #72879a;
+  --accent: #1746e0;
+  --on-accent: #fff;
+  --link: #1746e0;
+  --soft: #e7edff;
+  --danger: #b92c17;
+  --danger-bg: #c4321c;
+  --note: #fff0c9;
+  --on-note: #4a3500;
+}
+[data-design='ledger'][data-theme='dark'] {
+  --bg: #0a161e;
+  --panel: #11222d;
+  --raise: #0c1a23;
+  --text: #e6eef4;
+  --dim: #9fb3c1;
+  --line: #263c4a;
+  --field: #6c8597;
+  --accent: #8fa9ff;
+  --on-accent: #0a1430;
+  --link: #a5baff;
+  --soft: #1d3157;
+  --danger: #ff9c88;
+  --danger-bg: #c4321c;
+  --note: #3d3210;
+  --on-note: #ffe9a8;
+}
+[data-design='tide'][data-theme='dark'] {
+  --bg: #07303a;
+  --panel: #07303a;
+  --raise: #052730;
+  --text: #eaf7f5;
+  --dim: #a9cbcb;
+  --line: #1f4d57;
+  --field: #6b9ca4;
+  --accent: #f6dda8;
+  --on-accent: #07303a;
+  --link: #f6dda8;
+  --soft: #12444f;
+  --danger: #ffa894;
+  --danger-bg: #b23a22;
+  --note: #4b4120;
+  --on-note: #fcebc2;
+}
+[data-design='tide'][data-theme='light'] {
+  --bg: #dff1ef;
+  --panel: #dff1ef;
+  --raise: #f6fcfb;
+  --text: #07303a;
+  --dim: #3a6068;
+  --line: #b3d3d1;
+  --field: #5f8a90;
+  --accent: #07303a;
+  --on-accent: #eaf7f5;
+  --link: #0b5c66;
+  --soft: #c6e4e1;
+  --danger: #a62f19;
+  --danger-bg: #b23a22;
+  --note: #f6dda8;
+  --on-note: #4b3608;
+}
+[data-theme='dark'] {
+  color-scheme: dark;
+}
+[data-theme='light'] {
+  color-scheme: light;
+}

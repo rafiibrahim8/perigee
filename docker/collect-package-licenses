@@ -1,0 +1,14 @@
+#!/bin/sh
+# Lists the installed packages of Alpine with their licenses, and copies the
+# text of each license.
+#
+#   collect-package-licenses <folder>
+set -eu
+mkdir -p "$1"
+apk list --installed | sort >"$1/packages.txt"
+apk add --no-cache spdx-licenses-text
+grep -o '([^{}]*) \[installed\]' "$1/packages.txt" | tr -c 'A-Za-z0-9.+-' '\n' | sort -u |
+  while read -r name; do
+    text="/usr/share/spdx/text/$name.txt"
+    [ ! -f "$text" ] || cp "$text" "$1/"
+  done

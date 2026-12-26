@@ -1,0 +1,18 @@
+#!/bin/sh
+# Copies the license texts of every library that is part of the panel, which
+# most of them ask for.
+#
+#   collect-licenses <target> <folder>
+set -eu
+mkdir -p "$2/rust"
+cp -r "$(rustc --print sysroot)"/share/doc/rust/COPYRIGHT-library.html "$(rustc --print sysroot)"/share/doc/rust/licenses "$2/rust/"
+cargo tree --frozen --target "$1" --edges normal --prefix none --format '{p}' \
+  --package perigee | sort -u | while read -r name version source; do
+  # Our own parts have a path here.
+  case "$source" in /* | \(/*) continue ;; esac
+  library="$name-${version#v}"
+  mkdir -p "$2/$library"
+  find "/registry/registry/src/"*"/$library" -maxdepth 1 -type f \
+    \( -iname 'licen[sc]e*' -o -iname 'copying*' -o -iname 'copyright*' -o -iname 'notice*' \) \
+    -exec cp {} "$2/$library/" \;
+done

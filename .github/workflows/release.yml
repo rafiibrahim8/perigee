@@ -1,0 +1,191 @@
+# Publishes both images for x86-64 and ARM64 when a version tag such as v0.1.0
+# is pushed. The tags <version> and latest only appear after everything passed.
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare the tag with Cargo.toml
+        id: read
+        run: |
+          version="$(tools/version)"
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version"
+            exit 1
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          tools/release-notes "$IMAGE" >/dev/null
+
+  check:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: tools/check
+
+  # Runs code of others, so it has no right to publish anything.
+  check-images:
+    needs: version
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: tools/check-images
+
+  # Uploads the images without a tag, so nobody gets them yet.
+  build:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - architecture: amd64
+            runner: ubuntu-latest
+          - architecture: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build perigee
+        id: kernel
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: kernel
+          platforms: linux/${{ matrix.architecture }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - name: Build perigee-user
+        id: userspace
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: userspace
+          platforms: linux/${{ matrix.architecture }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          outputs: type=image,name=${{ env.IMAGE }}-user,push-by-digest=true,name-canonical=true,push=true
+      - name: Note what was uploaded
+        env:
+          KERNEL: ${{ steps.kernel.outputs.digest }}
+          USERSPACE: ${{ steps.userspace.outputs.digest }}
+        run: |
+          mkdir digests
+          echo "$IMAGE@$KERNEL" >"digests/kernel-${{ matrix.architecture }}"
+          echo "$IMAGE-user@$USERSPACE" >"digests/userspace-${{ matrix.architecture }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests-${{ matrix.architecture }}
+          path: digests
+          if-no-files-found: error
+          retention-days: 1
+
+  # One name for both kinds of computer. Docker picks the right image.
+  publish:
+    needs: [version, check, check-images, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    outputs:
+      is-newest: ${{ steps.name.outputs.is-newest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # with all tags
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: digests
+          pattern: digests-*
+          merge-multiple: true
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # A fix for an old version must not become the latest one.
+      - name: Name the images
+        id: name
+        shell: bash
+        run: |
+          newest="$(git tag --list | grep --extended-regexp '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort --version-sort | tail -n 1)"
+          is_newest=false
+          [[ "v$VERSION" != "$newest" ]] || is_newest=true
+          echo "is-newest=$is_newest" >>"$GITHUB_OUTPUT"
+          publish() {
+            local names=(--tag "$1:$VERSION")
+            [[ "$is_newest" == false ]] || names+=(--tag "$1:latest")
+            docker buildx imagetools create "${names[@]}" "$(<"digests/$2-amd64")" "$(<"digests/$2-arm64")"
+            docker buildx imagetools inspect "$1:$VERSION"
+          }
+          publish "$IMAGE" kernel
+          publish "$IMAGE-user" userspace
+
+  # Panels look here for new versions, so the images have to be there already.
+  announce:
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      TAG: v${{ needs.version.outputs.version }}
+      IS_NEWEST: ${{ needs.publish.outputs.is-newest }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Create the release
+        shell: bash
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "$TAG was announced before"
+            exit
+          fi
+          tools/release-notes "$IMAGE" |
+            gh release create "$TAG" --verify-tag --title "Perigee ${TAG#v}" --latest="$IS_NEWEST" --notes-file -

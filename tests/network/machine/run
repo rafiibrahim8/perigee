@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Tests what the kernel of this computer may lack, in a virtual machine:
+# AmneziaWG in the kernel, and the old iptables.
+set -euo pipefail
+folder="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+project="$(cd "$folder/../../.." && pwd)"
+
+built="$("$project/tools/cargo" test --package perigee-net --test linux --no-run 2>&1)" || { echo "$built" >&2; exit 1; }
+program="$(grep --only-matching '/target/debug/deps/linux-[0-9a-f]*' <<<"$built")"
+read -r _ results < <("$project/tools/cargo" locate test)
+machine="$(docker build --quiet --build-arg BASE="$("$project/tests/network/image")" "$folder")"
+
+extra="$(mktemp --directory)"
+trap 'rm -r "$extra"' EXIT
+docker run --rm --network none --volume "$results:/target:ro" "$machine" cat "$program" >"$extra/tests"
+chmod +x "$extra/tests"
+cp "$project/docker/start" "$extra/"
+mkdir "$extra/refusing"
+for name in ip wg awg {iptables,ip6tables}{,-restore}; do
+  cp "$project/tests/network/refusing" "$extra/refusing/$name"
+done
+"$project/tests/machine/boot" "$machine" 30 "$extra"

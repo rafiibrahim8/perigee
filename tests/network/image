@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Prints the image that has the programs for a real tunnel, and builds it once.
+set -euo pipefail
+project="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+image="perigee-network:$(cat "$project"/{Dockerfile,docker/*} | sha256sum | cut -c1-12)"
+docker image inspect "$image" >/dev/null 2>&1 ||
+  docker build --quiet --target network-tests --tag "$image" "$project" >/dev/null
+echo "$image"

@@ -1,0 +1,123 @@
+#!/usr/bin/env -S python3 -I
+"""Refuses web packages that are too new to trust, withdrawn, unpopular or outdated.
+
+Reads only public registry data. Runs before any package is downloaded.
+"""
+
+import json
+import re
+import sys
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from functools import lru_cache
+from pathlib import Path
+from urllib.parse import quote
+
+WEB = Path(__file__).resolve().parent.parent / "web"
+SETTLING_TIME = timedelta(days=14)
+LONGEST_SILENCE = timedelta(days=3 * 365)
+FEWEST_MONTHLY_DOWNLOADS = 1_000_000
+HELD_BACK = {
+    "typescript": (6, "svelte-check does not support TypeScript 7 yet"),
+}
+LOCKED_PACKAGE = re.compile(
+    r"^  '?(?P<name>@?[^@'\n]+)@(?P<version>[^'\n(]+)'?:\n    resolution: \{(?P<source>[^}\n]*)\}",
+    re.MULTILINE,
+)
+
+
+def fetch(url):
+    request = urllib.request.Request(url, headers={"User-Agent": "package-health-check"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+
+@lru_cache(maxsize=None)
+def package(name):
+    return fetch(f"https://registry.npmjs.org/{quote(name, safe='@')}")
+
+
+def published(name, version):
+    return datetime.fromisoformat(package(name)["time"][version])
+
+
+def is_settled(name, version):
+    return datetime.now(UTC) - published(name, version) >= SETTLING_TIME
+
+
+def number(version):
+    return tuple(int(part) for part in version.split("."))
+
+
+def newest_settled(name):
+    longest_major, _ = HELD_BACK.get(name, (sys.maxsize, None))
+    candidates = [
+        version
+        for version, release in package(name)["versions"].items()
+        if re.fullmatch(r"\d+\.\d+\.\d+", version)
+        and "deprecated" not in release
+        and number(version)[0] <= longest_major
+        and is_settled(name, version)
+    ]
+    return max(candidates, key=number)
+
+
+def problems_with_locked(entry):
+    name, version, source = entry
+    label = f"{name} {version}"
+    integrity = re.fullmatch(r"integrity: (\S+)", source)
+    if integrity is None:
+        return [f"{label}: does not come from the registry"]
+    release = package(name)["versions"].get(version)
+    if release is None:
+        return [f"{label}: withdrawn"]
+    problems = []
+    if "deprecated" in release:
+        problems.append(f"{label}: withdrawn by its authors")
+    if release["dist"]["integrity"] != integrity[1]:
+        problems.append(f"{label}: checksum differs from the registry")
+    if not is_settled(name, version):
+        problems.append(f"{label}: published under {SETTLING_TIME.days} days ago")
+    return problems
+
+
+def problems_with_chosen(choice):
+    name, version = choice
+    newest = newest_settled(name)
+    problems = []
+    if newest != version:
+        problems.append(f"{name}: {version} is not the newest settled release, which is {newest}")
+    if datetime.now(UTC) - published(name, newest) > LONGEST_SILENCE:
+        problems.append(f"{name}: no release in {LONGEST_SILENCE.days // 365} years")
+    downloads = fetch(f"https://api.npmjs.org/downloads/point/last-month/{name}")["downloads"]
+    if downloads < FEWEST_MONTHLY_DOWNLOADS:
+        problems.append(f"{name}: only {downloads:,} downloads in a month")
+    return problems
+
+
+def main():
+    manifest = json.loads((WEB / "package.json").read_text())
+    lockfile = (WEB / "pnpm-lock.yaml").read_text()
+    locked = [match.group("name", "version", "source") for match in LOCKED_PACKAGE.finditer(lockfile)]
+    chosen = manifest.get("devDependencies", {})
+    problems = []
+    if len(locked) != lockfile.count("\n    resolution: "):
+        problems.append("pnpm-lock.yaml: contains entries that this check does not understand")
+    if missing := chosen.items() - {(name, version) for name, version, _ in locked}:
+        problems.append(f"pnpm-lock.yaml: does not match package.json: {sorted(missing)}")
+    for table in ("dependencies", "optionalDependencies", "pnpm"):
+        if table in manifest:
+            problems.append(f"package.json: [{table}] is not checked, use devDependencies")
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        for found in pool.map(problems_with_locked, locked):
+            problems += found
+        for found in pool.map(problems_with_chosen, chosen.items()):
+            problems += found
+    if problems:
+        sys.exit("\n".join(problems))
+    print(f"{len(locked)} packages checked, {len(chosen)} of them chosen directly")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,8 @@
+/target
+/reference/wg-easy
+node_modules
+/web/dist
+*.db
+*.db-*
+.env
+/.playwright-mcp

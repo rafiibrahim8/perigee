@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Prints what CHANGELOG.md says about this version, and where its images are.
+#
+#   tools/release-notes <image>
+set -euo pipefail
+project="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+image="${1:?usage: tools/release-notes <image>}"
+version="$("$project/tools/version")"
+
+changes="$(awk -v heading="## $version" '
+  /^## / { is_wanted = ($0 == heading); next }
+  is_wanted
+' "$project/CHANGELOG.md" | sed '/./,$!d')"
+[[ -n "$changes" ]] || { echo "CHANGELOG.md says nothing about $version" >&2; exit 1; }
+
+cat <<NOTES
+$changes
+
+## Images
+
+| Image | Who carries the traffic |
+|---|---|
+| \`$image:$version\` | The Linux kernel |
+| \`$image-user:$version\` | A program in the container |
+NOTES

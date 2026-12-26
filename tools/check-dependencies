@@ -1,0 +1,188 @@
+#!/usr/bin/env -S python3 -I
+"""Refuses libraries that are too new to trust, withdrawn, unpopular or outdated.
+
+Reads only public registry data. Runs before any library is downloaded.
+"""
+
+import json
+import sys
+import time
+import tomllib
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from functools import lru_cache
+from pathlib import Path
+
+PROJECT = Path(__file__).resolve().parent.parent
+SETTLING_TIME = timedelta(days=14)
+LONGEST_SILENCE = timedelta(days=3 * 365)
+FEWEST_RECENT_DOWNLOADS = 1_000_000
+DEPENDENCY_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
+CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+SECONDS_BETWEEN_API_CALLS = 1  # The registry's crawler policy.
+
+
+def fetch(url):
+    request = urllib.request.Request(url, headers={"User-Agent": "crate-health-check"})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        return response.read().decode()
+
+
+def index_path(name):
+    name = name.lower()
+    match len(name):
+        case 1 | 2:
+            return f"{len(name)}/{name}"
+        case 3:
+            return f"3/{name[0]}/{name}"
+        case _:
+            return f"{name[:2]}/{name[2:4]}/{name}"
+
+
+@lru_cache(maxsize=None)
+def releases(name):
+    lines = fetch(f"https://index.crates.io/{index_path(name)}").splitlines()
+    return [json.loads(line) for line in lines]
+
+
+def age(release):
+    return datetime.now(UTC) - datetime.fromisoformat(release["pubtime"])
+
+
+def is_settled(release):
+    return "pubtime" in release and age(release) >= SETTLING_TIME
+
+
+def stable_number(version):
+    core = version.split("+")[0]
+    return None if "-" in core else tuple(int(part) for part in core.split("."))
+
+
+def newest_settled(published):
+    candidates = [
+        release
+        for release in published
+        if is_settled(release) and not release["yanked"] and stable_number(release["vers"])
+    ]
+    return max(candidates, key=lambda release: stable_number(release["vers"]), default=None)
+
+
+def problems_with_locked(package):
+    label = f"{package['name']} {package['version']}"
+    if package["source"] != CRATES_IO:
+        return [f"{label}: does not come from crates.io"]
+    published = releases(package["name"])
+    locked = next(entry for entry in published if entry["vers"] == package["version"])
+    problems = []
+    if locked["yanked"]:
+        problems.append(f"{label}: withdrawn by its authors")
+    if locked["cksum"] != package["checksum"]:
+        problems.append(f"{label}: checksum differs from the registry")
+    if not is_settled(locked):
+        settled = newest_settled(published)
+        advice = settled["vers"] if settled else "none"
+        problems.append(f"{label}: published under {SETTLING_TIME.days} days ago, use {advice}")
+    return problems
+
+
+def problems_with_all_chosen(chosen):
+    """One after the other, because the registry limits how fast to ask."""
+    return [problem for name, version in chosen for problem in problems_with_chosen(name, version)]
+
+
+def problems_with_chosen(name, version):
+    published = releases(name)
+    newest = newest_settled(published)
+    if newest is None:
+        return [f"{name}: has no settled release"]
+    problems = []
+    if newest["vers"] != version:
+        problems.append(f"{name}: outdated, {newest['vers']} is available")
+    if age(newest) > LONGEST_SILENCE:
+        problems.append(f"{name}: no release since {newest['pubtime'][:10]}")
+    time.sleep(SECONDS_BETWEEN_API_CALLS)
+    downloads = json.loads(fetch(f"https://crates.io/api/v1/crates/{name}"))["crate"][
+        "recent_downloads"
+    ]
+    if downloads < FEWEST_RECENT_DOWNLOADS:
+        problems.append(f"{name}: only {downloads:,} downloads in 90 days")
+    return problems
+
+
+def declared_in(manifest):
+    """Every dependency table of one manifest, including those per platform."""
+    for section in (manifest, *manifest.get("target", {}).values()):
+        for table in DEPENDENCY_TABLES:
+            yield from section.get(table, {}).items()
+
+
+def problems_with_manifests(workspace, members):
+    """Keeps every library choice in one place, where it is checked."""
+    problems = [
+        f"Cargo.toml: [{table}] can swap a checked library for another one"
+        for table in ("patch", "replace")
+        if table in workspace
+    ]
+    if (PROJECT / ".cargo").exists():
+        problems.append(".cargo: can redirect downloads to another registry")
+    for name, options in workspace["workspace"]["dependencies"].items():
+        unexpected = set(options) - {"version", "features", "default-features"} if isinstance(options, dict) else set()
+        is_own_crate = isinstance(options, dict) and options.get("path", "").startswith("crates/")
+        if unexpected and not is_own_crate:
+            problems.append(f"{name}: may not set {', '.join(sorted(unexpected))}")
+    for path, manifest in members.items():
+        problems += [
+            f"{path}: {name} must use `workspace = true`"
+            for name, options in declared_in(manifest)
+            if not (isinstance(options, dict) and options.get("workspace") is True)
+        ]
+    return problems
+
+
+def chosen_libraries(packages, own_names):
+    """The exact versions that our crates use, as Cargo resolved them."""
+    versions = {}
+    for package in packages:
+        versions.setdefault(package["name"], []).append(package["version"])
+    chosen = set()
+    for package in packages:
+        if package["name"] not in own_names:
+            continue
+        for dependency in package.get("dependencies", []):
+            name, _, version = dependency.partition(" ")
+            if name not in own_names:
+                chosen.add((name, version or versions[name][0]))
+    return sorted(chosen)
+
+
+def main():
+    lock = tomllib.loads((PROJECT / "Cargo.lock").read_text())["package"]
+    workspace = tomllib.loads((PROJECT / "Cargo.toml").read_text())
+    members = {
+        str(path.relative_to(PROJECT)): tomllib.loads(path.read_text())
+        for path in sorted(PROJECT.glob("crates/*/Cargo.toml"))
+    }
+    own_names = {manifest["package"]["name"] for manifest in members.values()}
+    libraries = [package for package in lock if "source" in package]
+
+    problems = problems_with_manifests(workspace, members)
+    problems += [
+        f"{package['name']}: is a local copy, not a release"
+        for package in lock
+        if "source" not in package and package["name"] not in own_names
+    ]
+    with ThreadPoolExecutor(8) as pool:
+        chosen = pool.submit(problems_with_all_chosen, chosen_libraries(lock, own_names))
+        for found in pool.map(problems_with_locked, libraries):
+            problems += found
+        problems += chosen.result()
+
+    for problem in problems:
+        print(problem, file=sys.stderr)
+    print(f"{len(libraries)} libraries checked, {len(problems)} problems")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
